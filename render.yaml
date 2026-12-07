@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: global-messenger-api
+    runtime: python
+    plan: 0.5c-512mb
+    buildCommand: pip install -r backend/requirements.txt
+    startCommand: uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /db-health
+    numInstances: 1
+    disk:
+      name: message-attachments
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_AUTO_CREATE
+        value: "false"
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: FRONTEND_ORIGINS
+        sync: false
+      - key: ATTACHMENTS_DIRECTORY
+        value: /var/data/received_files
