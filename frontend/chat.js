@@ -593,12 +593,20 @@ export function mountChat(root, currentUser, onLogout, onAccountDeleted = onLogo
         aria-label="${reaction.count} ${escapeHtml(reaction.emoji)} reactions">
         ${escapeHtml(reaction.emoji)} <span>${reaction.count}</span>
       </button>`).join("");
+    const quickReactions = SUPPORTED_REACTIONS.map((emoji) => `
+      <button type="button" class="quick-reaction" data-action="set-reaction"
+        data-message-id="${message.id}" data-emoji="${escapeHtml(emoji)}"
+        aria-label="React with ${escapeHtml(emoji)}" title="React with ${escapeHtml(emoji)}">
+        ${escapeHtml(emoji)}
+      </button>`).join("");
     const canModify = own && !message.is_deleted;
     const editButton = canModify
-      ? `<button type="button" data-action="edit" data-message-id="${message.id}">Edit</button>`
+      ? `<button type="button" class="message-action-text" data-action="edit"
+          data-message-id="${message.id}" title="Edit message">Edit</button>`
       : "";
     const deleteButton = canModify
-      ? `<button type="button" data-action="delete" data-message-id="${message.id}">Delete</button>`
+      ? `<button type="button" class="message-action-text" data-action="delete"
+          data-message-id="${message.id}" title="Delete message">Delete</button>`
       : "";
     const messageAttachments = (message.attachments || []).map(attachmentMarkup).join("");
     const state = receiptState(message.id);
@@ -616,11 +624,20 @@ export function mountChat(root, currentUser, onLogout, onAccountDeleted = onLogo
             <time>${escapeHtml(formatTime(message.created_at))}</time>
             ${message.is_edited ? '<span>Edited</span>' : ""}
             ${messageReceiptMarkup(message)}
-            <div class="message-actions">
+            <div class="message-actions" role="toolbar" aria-label="Message actions">
+              <div class="quick-reactions" role="group" aria-label="Quick reactions">
+                ${quickReactions}
+              </div>
+              <span class="message-action-divider" aria-hidden="true"></span>
               <button type="button" data-action="reply" data-message-id="${message.id}"
-                aria-label="Reply to message">${icon("reply")}</button>
+                class="message-action-icon" aria-label="Reply to message"
+                title="Reply">${icon("reply")}</button>
+              <button type="button" data-action="copy" data-message-id="${message.id}"
+                class="message-action-icon" aria-label="Copy message"
+                title="Copy message">${icon("copy")}</button>
               <button type="button" data-action="toggle-reactions"
-                data-message-id="${message.id}" aria-label="Add reaction">${icon("smilePlus")}</button>
+                data-message-id="${message.id}" class="message-action-icon"
+                aria-label="More reactions" title="More reactions">${icon("smilePlus")}</button>
               ${editButton}${deleteButton}
             </div>
           </div>
@@ -811,6 +828,9 @@ export function mountChat(root, currentUser, onLogout, onAccountDeleted = onLogo
       case "set-reaction":
         await changeReaction(message, button.dataset.emoji, false);
         break;
+      case "copy":
+        await copyMessage(message);
+        break;
       case "download":
         await downloadAttachment(button.dataset.path, button.dataset.fileName);
         break;
@@ -845,6 +865,19 @@ export function mountChat(root, currentUser, onLogout, onAccountDeleted = onLogo
       showToast("Message deleted.");
     } catch (error) {
       showToast(error.message, "error");
+    }
+  }
+
+  async function copyMessage(message) {
+    if (!navigator.clipboard?.writeText) {
+      showToast("Clipboard access is unavailable in this browser.", "error");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(message.content);
+      showToast("Message copied.");
+    } catch {
+      showToast("Unable to copy the message. Check browser clipboard permissions.", "error");
     }
   }
 
@@ -1343,10 +1376,48 @@ export function mountChat(root, currentUser, onLogout, onAccountDeleted = onLogo
     messageInput.focus();
   });
   fileInput.addEventListener("change", () => uploadFile(fileInput.files?.[0]));
+  function closeMessageTools() {
+    messagesElement.querySelectorAll(".message-row.is-actions-open").forEach((row) => {
+      row.classList.remove("is-actions-open");
+    });
+    messagesElement.querySelectorAll(".reaction-picker:not([hidden])").forEach((picker) => {
+      picker.hidden = true;
+    });
+  }
+
   messagesElement.addEventListener("click", (event) => {
     const button = event.target.closest("[data-action]");
     if (button) {
       runMessageAction(button);
+      return;
+    }
+    if (!window.matchMedia("(pointer: coarse)").matches) {
+      return;
+    }
+    const row = event.target.closest(".message-row");
+    const shouldOpen = row && !row.classList.contains("is-actions-open");
+    closeMessageTools();
+    if (shouldOpen) {
+      row.classList.add("is-actions-open");
+    }
+  });
+  messagesElement.addEventListener("pointerout", (event) => {
+    if (window.matchMedia("(pointer: coarse)").matches) {
+      return;
+    }
+    const row = event.target.closest(".message-row");
+    const nextTarget = event.relatedTarget;
+    if (row && (!(nextTarget instanceof Node) || !row.contains(nextTarget))) {
+      const picker = row.querySelector(".reaction-picker");
+      if (picker) {
+        picker.hidden = true;
+      }
+    }
+  });
+  root.addEventListener("click", (event) => {
+    if (window.matchMedia("(pointer: coarse)").matches &&
+        !event.target.closest(".message-row")) {
+      closeMessageTools();
     }
   });
   root.addEventListener("keydown", (event) => {
