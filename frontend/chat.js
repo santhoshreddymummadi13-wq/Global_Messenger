@@ -21,47 +21,64 @@ export function mountChat(root, currentUser, onLogout) {
   let groupSearchTimer = null;
   let contactSearchTimer = null;
   let socketHasConnected = false;
+  let activeFilter = "all";
   const presence = new Map();
   const receipts = new Map();
   const previewUrls = new Map();
 
   root.innerHTML = `
     <div class="app-shell" id="app-shell">
+      <nav class="navigation-rail" aria-label="Main navigation">
+        <div class="navigation-items">
+          <button class="nav-item is-active" type="button" aria-label="Chats"
+            title="Chats"><span aria-hidden="true">▣</span></button>
+          <button class="nav-item" type="button" aria-label="Calls" title="Calls">
+            <span aria-hidden="true">☎</span></button>
+          <button class="nav-item" type="button" aria-label="Status" title="Status">
+            <span aria-hidden="true">◉</span></button>
+          <button class="nav-item" type="button" aria-label="Communities"
+            title="Communities"><span aria-hidden="true">♧</span></button>
+        </div>
+        <div class="navigation-bottom">
+          <button class="nav-item" type="button" aria-label="Settings"
+            title="Settings"><span aria-hidden="true">⚙</span></button>
+          <button class="nav-profile" id="logout-button" type="button"
+            title="Sign out" aria-label="Sign out">
+            ${escapeHtml(initials(currentUser.username))}
+          </button>
+        </div>
+      </nav>
       <aside class="sidebar">
         <div class="sidebar-top">
           <a class="brand-lockup" href="#" aria-label="Global Messenger home">
-            <span class="brand-mark brand-mark-small">G</span>
-            <span><strong>Global</strong><small>MESSENGER</small></span>
+            <span><strong>Global Messenger</strong></span>
           </a>
-          <button class="icon-button" id="logout-button" title="Sign out"
-            aria-label="Sign out">↗</button>
-        </div>
-        <div class="profile-card">
-          <span class="avatar avatar-self">${escapeHtml(initials(currentUser.username))}</span>
-          <span class="profile-copy">
-            <strong>${escapeHtml(currentUser.username)}</strong>
-            <small>Available to chat</small>
-          </span>
-          <span class="online-indicator" title="You are online"></span>
-        </div>
-        <div class="sidebar-actions">
-          <button class="button button-primary" id="new-chat-button">
-            <span aria-hidden="true">＋</span> New chat
-          </button>
-          <button class="button button-soft" id="new-group-button">
-            <span aria-hidden="true">◉</span> New group
-          </button>
-        </div>
-        <div class="sidebar-heading">
-          <span>Messages</span>
-          <span class="count-pill" id="conversation-count">0</span>
+          <div class="sidebar-header-actions">
+            <button class="icon-button" id="new-chat-button" type="button"
+              title="New chat" aria-label="New chat">✎</button>
+            <button class="icon-button" id="new-group-button" type="button"
+              title="New group" aria-label="New group">＋</button>
+          </div>
         </div>
         <label class="search-box" for="people-search">
           <span aria-hidden="true">⌕</span>
-          <input id="people-search" type="search" placeholder="Find people"
+          <input id="people-search" type="search"
+            placeholder="Search or start a new chat"
             autocomplete="off">
         </label>
         <div class="people-results" id="people-results" hidden></div>
+        <div class="conversation-filters" role="group" aria-label="Filter conversations">
+          <button class="filter-chip is-active" type="button" data-filter="all"
+            aria-pressed="true">All <span id="conversation-count">0</span></button>
+          <button class="filter-chip" type="button" disabled
+            title="Unread counts are not provided by the current API">Unread</button>
+          <button class="filter-chip" type="button" disabled
+            title="Favorites are not provided by the current API">Favourites</button>
+          <button class="filter-chip" type="button" data-filter="groups"
+            aria-pressed="false">Groups</button>
+          <button class="filter-chip add-filter" type="button" id="add-filter-button"
+            aria-label="Start a new chat" title="Start a new chat">＋</button>
+        </div>
         <div class="conversation-list" id="conversation-list">
           <div class="list-loading">Loading your conversations…</div>
         </div>
@@ -96,8 +113,14 @@ export function mountChat(root, currentUser, onLogout) {
               <p id="chat-status"> </p>
             </div>
             <div class="header-actions">
+              <button class="icon-button" type="button" title="Video call"
+                aria-label="Video call">▣</button>
+              <button class="icon-button" type="button" title="Search conversation"
+                aria-label="Search conversation">⌕</button>
               <button class="icon-button" id="group-info-button"
-                title="Conversation details" aria-label="Conversation details">ⓘ</button>
+                title="Conversation details" aria-label="Conversation details">⋮</button>
+              <span class="icon-button more-menu-placeholder" id="more-menu-placeholder"
+                aria-hidden="true">⋮</span>
             </div>
           </header>
           <div class="message-scroll" id="message-scroll">
@@ -115,11 +138,13 @@ export function mountChat(root, currentUser, onLogout) {
             <input id="file-input" type="file"
               accept=".jpg,.jpeg,.png,.pdf,.txt,.docx" hidden>
             <button class="icon-button attach-button" id="attach-button"
-              type="button" title="Attach a file" aria-label="Attach a file">＋</button>
+              type="button" title="Attach a file" aria-label="Attach a file">📎</button>
+            <button class="icon-button emoji-button" id="emoji-button" type="button"
+              title="Insert emoji" aria-label="Insert emoji">☺</button>
             <textarea id="message-input" rows="1" maxlength="5000"
-              placeholder="Write a message…" aria-label="Message"></textarea>
+              placeholder="Type a message" aria-label="Message"></textarea>
             <button class="send-button" id="send-button" type="submit"
-              aria-label="Send message" title="Send message">↑</button>
+              aria-label="Send message" title="Send message">➤</button>
           </form>
           <p class="composer-hint">Enter to send <span>·</span> Shift + Enter for a new line</p>
         </section>
@@ -163,16 +188,19 @@ export function mountChat(root, currentUser, onLogout) {
 
   function renderConversationList() {
     root.querySelector("#conversation-count").textContent = String(conversations.length);
-    if (!conversations.length) {
+    const visibleConversations = activeFilter === "groups"
+      ? conversations.filter((conversation) => conversation.conversation_type === "group")
+      : conversations;
+    if (!visibleConversations.length) {
       conversationList.innerHTML = `
         <div class="empty-list">
           <span class="empty-icon">✳</span>
-          <strong>No conversations yet</strong>
+          <strong>${activeFilter === "groups" ? "No groups yet" : "No conversations yet"}</strong>
           <p>Find a person or create a group to get started.</p>
         </div>`;
       return;
     }
-    conversationList.innerHTML = conversations.map((conversation) => {
+    conversationList.innerHTML = visibleConversations.map((conversation) => {
       const title = titleFor(conversation);
       const selected = selectedConversation?.id === conversation.id;
       const directMember = conversation.conversation_type === "direct"
@@ -192,7 +220,9 @@ export function mountChat(root, currentUser, onLogout) {
             <strong>${escapeHtml(title)}</strong>
             <small>${escapeHtml(subtitle)}</small>
           </span>
-          <span class="conversation-kind">${conversation.conversation_type === "group" ? "GROUP" : ""}</span>
+          <span class="conversation-kind">
+            ${conversation.conversation_type === "group" ? "GROUP" : ""}
+          </span>
         </button>`;
     }).join("");
   }
@@ -273,6 +303,8 @@ export function mountChat(root, currentUser, onLogout) {
     );
     root.querySelector("#group-info-button").hidden =
       conversation.conversation_type !== "group";
+    root.querySelector("#more-menu-placeholder").hidden =
+      conversation.conversation_type === "group";
     updateHeaderStatus();
     renderConversationList();
     renderMessages(false);
@@ -1095,6 +1127,22 @@ export function mountChat(root, currentUser, onLogout) {
   root.querySelector("#new-chat-button").addEventListener("click", () => {
     peopleSearch.focus();
   });
+  root.querySelector("#add-filter-button").addEventListener("click", () => {
+    peopleSearch.focus();
+  });
+  root.querySelector(".conversation-filters").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-filter]");
+    if (!button) {
+      return;
+    }
+    activeFilter = button.dataset.filter;
+    root.querySelectorAll(".filter-chip[data-filter]").forEach((chip) => {
+      const active = chip === button;
+      chip.classList.toggle("is-active", active);
+      chip.setAttribute("aria-pressed", String(active));
+    });
+    renderConversationList();
+  });
   root.querySelector("#welcome-new-chat").addEventListener("click", () => {
     peopleSearch.focus();
   });
@@ -1144,6 +1192,13 @@ export function mountChat(root, currentUser, onLogout) {
   });
   messageInput.addEventListener("blur", stopTyping);
   root.querySelector("#attach-button").addEventListener("click", () => fileInput.click());
+  root.querySelector("#emoji-button").addEventListener("click", () => {
+    const start = messageInput.selectionStart;
+    const end = messageInput.selectionEnd;
+    messageInput.setRangeText("🙂", start, end, "end");
+    messageInput.dispatchEvent(new Event("input", { bubbles: true }));
+    messageInput.focus();
+  });
   fileInput.addEventListener("change", () => uploadFile(fileInput.files?.[0]));
   messagesElement.addEventListener("click", (event) => {
     const button = event.target.closest("[data-action]");
