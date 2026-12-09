@@ -225,11 +225,14 @@ export function mountChat(root, currentUser, onLogout, onAccountDeleted = onLogo
       const subtitle = conversation.conversation_type === "group"
         ? `${conversation.members.length} members`
         : (online === true ? "Online" : (online === false ? "Offline" : "Direct message"));
+      const avatarPresence = online === true
+        ? "avatar-online"
+        : (online === false ? "avatar-offline" : "");
       return `
         <button class="conversation-item ${selected ? "is-selected" : ""}"
           type="button" data-conversation-id="${conversation.id}">
           <span class="avatar list-avatar ${avatarToneClass(title)}
-            ${online === true ? "avatar-online" : ""}">
+            ${avatarPresence}">
             ${escapeHtml(conversationAvatar(conversation))}
           </span>
           <span class="conversation-copy">
