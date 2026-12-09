@@ -120,6 +120,28 @@ class ConnectionManagerTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    async def test_disconnect_user_everywhere_closes_all_conversation_sockets(self) -> None:
+        manager = ConversationConnectionManager()
+        first_room = FakeWebSocket()
+        second_room = FakeWebSocket()
+        other_user = FakeWebSocket()
+        manager.connect(7, first_room, 4, "Leaving")
+        manager.connect(8, second_room, 4, "Leaving")
+        manager.connect(8, other_user, 5, "Remaining")
+
+        await manager.disconnect_user_everywhere(4)
+
+        self.assertEqual(
+            first_room.close_calls,
+            [(1008, "Conversation membership removed")],
+        )
+        self.assertEqual(
+            second_room.close_calls,
+            [(1008, "Conversation membership removed")],
+        )
+        self.assertFalse(manager.is_user_online(4))
+        self.assertEqual(manager.connected_user_ids(8), {5})
+
 
 if __name__ == "__main__":
     unittest.main()

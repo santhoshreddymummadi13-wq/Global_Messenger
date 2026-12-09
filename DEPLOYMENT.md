@@ -20,10 +20,79 @@ Neon is an alternative managed PostgreSQL provider if you prefer separating the 
 
 - `render.yaml` defines the API start/build commands, `/db-health` health check, production environment flags, one instance, a persistent attachment disk, and prompts for secrets/URLs. It does not create a database or deploy anything by itself.
 - `backend/.env.example` documents local settings without credentials.
+- `backend/Dockerfile`, `frontend/Dockerfile`, `docker-compose.yml`, and `.dockerignore` support local container builds. Docker Compose connects to an existing PostgreSQL database; it does not create a database container.
+- The root `.env.example` is a Docker Compose template. Keep the root `.env` private; it is separate from `backend/.env` used when running the Python backend outside Docker.
+- The frontend image generates `runtime-config.js` from container environment variables at startup. This only changes the image filesystem; the tracked `frontend/runtime-config.js` remains the Render/Cloudflare configuration.
 - `backend/app/database.py` accepts the standard `postgresql://` URL that providers commonly expose and selects the installed psycopg driver. In production it rejects loopback database hosts and adds `sslmode=require` if the provider URL does not already specify SSL.
-- `DATABASE_AUTO_CREATE` preserves local development behavior but defaults to `false` in production. No Alembic setup or schema change exists in this project, so deploy against the existing schema or restore a reviewed database backup first. Do not use table-dropping migrations.
+- `DATABASE_AUTO_CREATE` preserves local development behavior but defaults to `false` in production. Account recovery adds one table through the additive SQL migration at `backend/migrations/0001_password_reset_tokens.sql`; apply it to the hosted database before deploying this version. Back up the database first and do not use table-dropping migrations.
 - `ATTACHMENTS_DIRECTORY` lets the existing attachment service write to the Render disk instead of the ephemeral app directory.
 - `frontend/runtime-config.js` is the public, non-secret frontend configuration. The production API and WSS URLs are intentionally not committed.
+
+## Run locally with Docker Compose
+
+This setup runs the existing FastAPI application and static frontend, while connecting directly to Neon. It does not start PostgreSQL or alter Render/Cloudflare deployments.
+
+1. Copy the Docker template to a root `.env` and edit it. Do not copy it over `backend/.env`:
+
+```powershell
+Copy-Item .env.example .env
+notepad .env
+```
+
+Set `DATABASE_URL` to the Neon connection URL for `global_messenger_db` (include `sslmode=require`) and set `JWT_SECRET_KEY` to a new random secret of at least 32 bytes. For example, generate a value with:
+
+```powershell
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+The template defaults to `DATABASE_AUTO_CREATE=false` to avoid automatic schema changes to the existing database. Ensure the current schema is present, including `backend/migrations/0001_password_reset_tokens.sql` if account recovery is needed. Apply migrations yourself with a PostgreSQL client; Compose does not run migrations. Use a direct, unpooled Neon connection for that separate migration step; keep the existing application connection URL in `DATABASE_URL`.
+
+2. Build and start the containers:
+
+```powershell
+docker compose build
+docker compose up -d
+```
+
+Open the frontend at <http://localhost:8080>. The API is published at <http://localhost:8000>. The browser-facing API and WebSocket URLs intentionally use `localhost`, not the Compose service name `backend`: those requests originate in the user's browser. The backend CORS/WebSocket origin allowlist defaults to `http://localhost:8080` and `http://127.0.0.1:8080`.
+
+The backend runs as a non-root user. Uploaded files are stored in the named `attachment-data` volume so they survive container replacement. The backend health check verifies the app process, and the frontend health check verifies Nginx.
+
+3. Check container status and health:
+
+```powershell
+docker compose ps
+Invoke-RestMethod http://localhost:8000/health
+Invoke-RestMethod http://localhost:8000/db-health
+Invoke-WebRequest http://localhost:8080/health
+```
+
+`/health` checks the API process; `/db-health` also checks its Neon connection. FastAPI's interactive API documentation is available at <http://localhost:8000/docs>.
+
+4. Test an authenticated API request using an existing account:
+
+```powershell
+$body = @{ identifier = "YOUR_USERNAME_OR_EMAIL"; password = "YOUR_PASSWORD" } | ConvertTo-Json
+$login = Invoke-RestMethod -Uri http://localhost:8000/auth/login -Method Post -ContentType "application/json" -Body $body
+$token = $login.access_token
+Invoke-RestMethod -Uri http://localhost:8000/auth/me -Headers @{ Authorization = "Bearer $token" }
+```
+
+5. Test WebSockets end to end: open <http://localhost:8080> in two browser sessions, sign in as users who share a conversation, and open that conversation in both sessions. In Developer Tools → Network → WS, confirm `/conversations/{conversation_id}/ws` connects with status `101`; then send a message and confirm it appears in the other session with live updates.
+
+View logs with:
+
+```powershell
+docker compose logs -f backend frontend
+```
+
+Stop and remove the containers with:
+
+```powershell
+docker compose down
+```
+
+`docker compose down` keeps the named attachment volume. Do not add `-v` unless you intentionally want to delete uploaded files. The root `.env` is not included in either image; do not commit it. If you change the frontend host port, update its `FRONTEND_ORIGINS`, `FRONTEND_BASE_URL`, and frontend API/WebSocket URLs in `.env` to match.
 
 ## Deploy sequence
 
@@ -55,8 +124,9 @@ Use the provider URL's actual host/user/password only in Render's environment-va
 1. Push this project to a private GitHub repository, ensuring `.env` files and database dumps are not committed.
 2. In Render, create a Blueprint from the repository root and review `render.yaml` before applying it. The API service uses one paid instance and a 1 GB persistent disk; the database is provisioned separately.
 3. Set `DATABASE_URL` to the hosted PostgreSQL URL and `FRONTEND_ORIGINS` to the exact HTTPS frontend origin, without a trailing slash. Add custom frontend domains there too, comma-separated.
-4. Keep `JWT_SECRET_KEY` generated by Render. Do not replace it with a short sample value. Changing it later invalidates existing access tokens, so users will need to sign in again.
-5. Deploy and wait for `GET /db-health` to return `{"status":"connected","database":"global_messenger_db"}`. `/health` is a process-only check; `/db-health` additionally checks PostgreSQL.
+4. Apply `backend/migrations/0001_password_reset_tokens.sql` to the hosted database using a PostgreSQL client. The app does not apply schema migrations automatically in production.
+5. Keep `JWT_SECRET_KEY` generated by Render. Do not replace it with a short sample value. Changing it later invalidates existing access tokens, so users will need to sign in again.
+6. Deploy and wait for `GET /db-health` to return `{"status":"connected","database":"global_messenger_db"}`. `/health` is a process-only check; `/db-health` additionally checks PostgreSQL.
 
 Render terminates TLS at the public edge. Users connect over HTTPS and WSS; do not expose an unencrypted public `ws://` or database URL.
 
@@ -88,12 +158,26 @@ These are public addresses, not secrets. If `websocketBaseUrl` is empty, the app
 | `JWT_SECRET_KEY` | Generated secret of at least 32 UTF-8 bytes |
 | `FRONTEND_ORIGINS` | Comma-separated HTTPS frontend origins |
 | `ATTACHMENTS_DIRECTORY` | `/var/data/received_files` |
+| `FRONTEND_BASE_URL` | Public HTTPS URL of the frontend; used to build reset links |
+| `SMTP_HOST` | SMTP server hostname |
+| `SMTP_PORT` | SMTP port (587 for STARTTLS, or 465 when `SMTP_USE_SSL=true`) |
+| `SMTP_USERNAME` | SMTP login name (optional if the server does not require auth) |
+| `SMTP_PASSWORD` | SMTP login password (optional if the server does not require auth) |
+| `SMTP_FROM_EMAIL` | Sender address accepted by the SMTP provider |
+| `SMTP_USE_SSL` | `true` for implicit TLS (usually port 465); otherwise STARTTLS |
+
+Password reset stays unavailable until `FRONTEND_BASE_URL`, `SMTP_HOST`, and
+`SMTP_FROM_EMAIL` are configured. Configure SMTP credentials as a pair when
+authentication is required. Reset links expire after 30 minutes and contain
+single-use tokens; only token hashes are stored in PostgreSQL.
 
 `backend/.env.example` is only a local template. Keep the real `backend/.env` private; `.gitignore` excludes `.env` and `.env.*` while allowing the example file.
 
 ## Existing auth and feature status
 
-- Registration uses the existing username, email, and password fields; passwords are bcrypt-hashed, and email/username uniqueness is enforced by PostgreSQL. Login accepts either username or email.
+- Registration requires a 3-20 character username made only of letters, numbers, and underscores, a valid email address, and an 8+ character password containing a letter and a number. Passwords are bcrypt-hashed, and email/username uniqueness is enforced by PostgreSQL. Login accepts either username or email.
+- `POST /auth/forgot-password` sends a time-limited reset link through SMTP; `POST /auth/reset-password` consumes its one-time token.
+- `DELETE /auth/account` requires the current password and authenticated bearer token. Direct conversations and messages authored by the deleted account are removed; associated uploads, reactions, receipts, and memberships are cleaned up. Group ownership transfers to a remaining member; a group with no remaining members is deleted.
 - Email verification is **not implemented**. Existing email registration/login remains enabled; do not represent accounts as verified. Add verification only after selecting an email provider and planning a backward-compatible schema/API change.
 - Mobile-number registration and SMS OTP are **not implemented**. No phone fields or SMS provider credentials exist, so OTP must not be enabled or advertised until a real SMS provider is configured and tested.
 - Existing REST and WebSocket routes remain in place. The WebSocket endpoint is `/conversations/{conversation_id}/ws`; the frontend uses WSS for public HTTPS deployments.

@@ -36,22 +36,63 @@ class User(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     conversation_memberships: Mapped[list[ConversationMember]] = relationship(
-        back_populates="user"
+        back_populates="user",
+        passive_deletes=True,
     )
-    messages: Mapped[list[Message]] = relationship(back_populates="sender")
+    messages: Mapped[list[Message]] = relationship(
+        back_populates="sender",
+        passive_deletes="all",
+    )
     message_reactions: Mapped[list[MessageReaction]] = relationship(
         back_populates="user",
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
     created_groups: Mapped[list[ConversationGroup]] = relationship(
-        back_populates="creator"
+        back_populates="creator",
+        passive_deletes="all",
+    )
+    password_reset_tokens: Mapped[list[PasswordResetToken]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
     )
     message_receipts: Mapped[list[MessageReceipt]] = relationship(
         back_populates="user",
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
+
+
+class PasswordResetToken(Base):
+    __tablename__ = "password_reset_tokens"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    token_hash: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        unique=True,
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        index=True,
+    )
+    used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    user: Mapped[User] = relationship(back_populates="password_reset_tokens")
 
 
 class Conversation(Base):

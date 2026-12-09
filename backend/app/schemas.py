@@ -1,17 +1,27 @@
 from datetime import datetime
 from typing import Literal
 
+import re
+
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_]{3,20}$")
 
 
 class UserRegistration(BaseModel):
-    username: str = Field(
-        min_length=3,
-        max_length=30,
-        pattern=r"^[A-Za-z0-9_.-]+$",
-    )
+    username: str
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("username")
+    @classmethod
+    def validate_username(cls, value: str) -> str:
+        if not USERNAME_PATTERN.fullmatch(value):
+            raise ValueError(
+                "Username must be 3-20 characters and contain only letters, "
+                "numbers, and underscores"
+            )
+        return value
 
     @field_validator("email", mode="before")
     @classmethod
@@ -23,7 +33,60 @@ class UserRegistration(BaseModel):
     def validate_bcrypt_password_length(cls, value: str) -> str:
         if len(value.encode("utf-8")) > 72:
             raise ValueError("Password must be no more than 72 UTF-8 bytes")
+        if not any(
+            character.isascii() and character.isalpha() for character in value
+        ) or not any(
+            character.isascii() and character.isdigit() for character in value
+        ):
+            raise ValueError("Password must contain at least one letter and one number")
         return value
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def trim_email(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(min_length=1, max_length=200)
+    new_password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def validate_new_password(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > 72:
+            raise ValueError("Password must be no more than 72 UTF-8 bytes")
+        if not any(
+            character.isascii() and character.isalpha() for character in value
+        ) or not any(
+            character.isascii() and character.isdigit() for character in value
+        ):
+            raise ValueError("Password must contain at least one letter and one number")
+        return value
+
+
+class DeleteAccountRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+
+    @field_validator("password")
+    @classmethod
+    def validate_bcrypt_password_length(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > 72:
+            raise ValueError("Password must be no more than 72 UTF-8 bytes")
+        return value
+
+
+class MessageResponseModel(BaseModel):
+    message: str
+
+
+class AccountDeletionResponse(BaseModel):
+    account_deleted: bool = True
+    cleanup_warning: str | None = None
 
 
 class LoginRequest(BaseModel):

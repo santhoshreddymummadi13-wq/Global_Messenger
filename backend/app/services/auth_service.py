@@ -22,6 +22,14 @@ class DuplicateUserError(Exception):
     pass
 
 
+class DuplicateUsernameError(DuplicateUserError):
+    pass
+
+
+class DuplicateEmailError(DuplicateUserError):
+    pass
+
+
 class InvalidCredentialsError(Exception):
     pass
 
@@ -54,16 +62,16 @@ def verify_password(password: str, hashed_password: str) -> bool:
 def register_user(db: Session, data: UserRegistration) -> User:
     username = data.username.strip()
     email = str(data.email).lower()
-    existing_user = db.scalar(
-        select(User.id).where(
-            or_(
-                func.lower(User.username) == username.lower(),
-                User.email == email,
-            )
-        )
+    existing_username = db.scalar(
+        select(User.id).where(func.lower(User.username) == username.lower())
     )
-    if existing_user is not None:
-        raise DuplicateUserError
+    if existing_username is not None:
+        raise DuplicateUsernameError
+    existing_email = db.scalar(
+        select(User.id).where(func.lower(User.email) == email)
+    )
+    if existing_email is not None:
+        raise DuplicateEmailError
 
     user = User(
         username=username,

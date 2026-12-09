@@ -146,6 +146,10 @@ class ConversationConnectionManager:
                 logger.debug("A removed conversation member was already disconnected")
         return results
 
+    async def disconnect_user_everywhere(self, user_id: int) -> None:
+        for conversation_id in tuple(self._connections):
+            await self.disconnect_user(conversation_id, user_id)
+
     async def send_to(
         self,
         conversation_id: int,

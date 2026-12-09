@@ -50,6 +50,28 @@ class StoredFileNotFoundError(Exception):
     pass
 
 
+class AttachmentCleanupError(Exception):
+    def __init__(self, failed_count: int) -> None:
+        self.failed_count = failed_count
+        super().__init__(f"Could not remove {failed_count} stored attachment(s)")
+
+
+def remove_stored_files(storage_keys: list[str]) -> None:
+    root = FILE_DIRECTORY.resolve()
+    failed_count = 0
+    for storage_key in storage_keys:
+        storage_path = (root / storage_key).resolve()
+        if storage_path.parent != root:
+            failed_count += 1
+            continue
+        try:
+            storage_path.unlink(missing_ok=True)
+        except OSError:
+            failed_count += 1
+    if failed_count:
+        raise AttachmentCleanupError(failed_count)
+
+
 def _safe_file_name(original_name: str) -> str:
     file_name = original_name.replace("\\", "/").rsplit("/", 1)[-1].strip()
     file_name = "".join(

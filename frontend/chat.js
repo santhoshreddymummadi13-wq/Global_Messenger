@@ -1,5 +1,6 @@
 import { api, ApiError } from "./api.js";
 import { HISTORY_PAGE_SIZE, SUPPORTED_REACTIONS } from "./config.js";
+import { icon } from "./icons.js";
 import { ConversationSocket } from "./realtime.js";
 import {
   escapeHtml,
@@ -9,7 +10,15 @@ import {
   showToast,
 } from "./utils.js";
 
-export function mountChat(root, currentUser, onLogout) {
+function avatarToneClass(value) {
+  const score = [...String(value || "")].reduce(
+    (total, character) => total + character.charCodeAt(0),
+    0,
+  );
+  return `avatar-tone-${score % 6}`;
+}
+
+export function mountChat(root, currentUser, onLogout, onAccountDeleted = onLogout) {
   let conversations = [];
   let selectedConversation = null;
   let messages = [];
@@ -25,43 +34,47 @@ export function mountChat(root, currentUser, onLogout) {
   const presence = new Map();
   const receipts = new Map();
   const previewUrls = new Map();
+  const selfAvatarTone = avatarToneClass(currentUser.username);
 
   root.innerHTML = `
     <div class="app-shell" id="app-shell">
       <nav class="navigation-rail" aria-label="Main navigation">
         <div class="navigation-items">
           <button class="nav-item is-active" type="button" aria-label="Chats"
-            title="Chats"><span aria-hidden="true">▣</span></button>
-          <button class="nav-item" type="button" aria-label="Calls" title="Calls">
-            <span aria-hidden="true">☎</span></button>
-          <button class="nav-item" type="button" aria-label="Status" title="Status">
-            <span aria-hidden="true">◉</span></button>
+            title="Chats" data-tooltip="Chats">${icon("messages")}</button>
+          <button class="nav-item" type="button" aria-label="Calls" title="Calls"
+            data-tooltip="Calls">${icon("phone")}</button>
+          <button class="nav-item" type="button" aria-label="Status" title="Status"
+            data-tooltip="Status">${icon("activity")}</button>
           <button class="nav-item" type="button" aria-label="Communities"
-            title="Communities"><span aria-hidden="true">♧</span></button>
+            title="Communities" data-tooltip="Communities">${icon("users")}</button>
         </div>
         <div class="navigation-bottom">
           <button class="nav-item" type="button" aria-label="Settings"
-            title="Settings"><span aria-hidden="true">⚙</span></button>
-          <button class="nav-profile" id="logout-button" type="button"
-            title="Sign out" aria-label="Sign out">
+            title="Settings" data-tooltip="Settings">${icon("settings")}</button>
+          <button class="nav-profile avatar-self ${selfAvatarTone}" id="account-menu-button"
+            type="button" title="Account options" aria-label="Account options"
+            data-tooltip="Account">
             ${escapeHtml(initials(currentUser.username))}
+            <span class="avatar-presence" aria-hidden="true"></span>
           </button>
         </div>
       </nav>
       <aside class="sidebar">
         <div class="sidebar-top">
           <a class="brand-lockup" href="#" aria-label="Global Messenger home">
+            <span class="brand-mark brand-mark-small" aria-hidden="true">G</span>
             <span><strong>Global Messenger</strong></span>
           </a>
           <div class="sidebar-header-actions">
             <button class="icon-button" id="new-chat-button" type="button"
-              title="New chat" aria-label="New chat">✎</button>
+              title="New chat" aria-label="New chat">${icon("edit")}</button>
             <button class="icon-button" id="new-group-button" type="button"
-              title="New group" aria-label="New group">＋</button>
+              title="New group" aria-label="New group">${icon("userPlus")}</button>
           </div>
         </div>
         <label class="search-box" for="people-search">
-          <span aria-hidden="true">⌕</span>
+          ${icon("search", "search-icon")}
           <input id="people-search" type="search"
             placeholder="Search or start a new chat"
             autocomplete="off">
@@ -77,7 +90,7 @@ export function mountChat(root, currentUser, onLogout) {
           <button class="filter-chip" type="button" data-filter="groups"
             aria-pressed="false">Groups</button>
           <button class="filter-chip add-filter" type="button" id="add-filter-button"
-            aria-label="Start a new chat" title="Start a new chat">＋</button>
+            aria-label="Start a new chat" title="Start a new chat">${icon("plus")}</button>
         </div>
         <div class="conversation-list" id="conversation-list">
           <div class="list-loading">Loading your conversations…</div>
@@ -94,7 +107,7 @@ export function mountChat(root, currentUser, onLogout) {
             <span class="art-orbit orbit-one"></span>
             <span class="art-orbit orbit-two"></span>
             <span class="art-bubble bubble-one">Hey there!</span>
-            <span class="art-bubble bubble-two">👋</span>
+            <span class="art-bubble bubble-two">${icon("sparkles")}</span>
             <span class="art-avatar">G</span>
           </div>
           <p class="eyebrow">YOUR SPACE, YOUR PEOPLE</p>
@@ -106,7 +119,7 @@ export function mountChat(root, currentUser, onLogout) {
         <section class="conversation-view" id="conversation-view" hidden>
           <header class="chat-header">
             <button class="icon-button back-button" id="back-button"
-              aria-label="Back to conversations">←</button>
+              aria-label="Back to conversations">${icon("arrowLeft")}</button>
             <span class="avatar chat-avatar" id="chat-avatar">G</span>
             <div class="chat-title">
               <h2 id="chat-name">Conversation</h2>
@@ -114,13 +127,13 @@ export function mountChat(root, currentUser, onLogout) {
             </div>
             <div class="header-actions">
               <button class="icon-button" type="button" title="Video call"
-                aria-label="Video call">▣</button>
+                aria-label="Video call">${icon("video")}</button>
               <button class="icon-button" type="button" title="Search conversation"
-                aria-label="Search conversation">⌕</button>
+                aria-label="Search conversation">${icon("search")}</button>
               <button class="icon-button" id="group-info-button"
-                title="Conversation details" aria-label="Conversation details">⋮</button>
+                title="Conversation details" aria-label="Conversation details">${icon("more")}</button>
               <span class="icon-button more-menu-placeholder" id="more-menu-placeholder"
-                aria-hidden="true">⋮</span>
+                aria-hidden="true">${icon("more")}</span>
             </div>
           </header>
           <div class="message-scroll" id="message-scroll">
@@ -138,13 +151,13 @@ export function mountChat(root, currentUser, onLogout) {
             <input id="file-input" type="file"
               accept=".jpg,.jpeg,.png,.pdf,.txt,.docx" hidden>
             <button class="icon-button attach-button" id="attach-button"
-              type="button" title="Attach a file" aria-label="Attach a file">📎</button>
+              type="button" title="Attach a file" aria-label="Attach a file">${icon("paperclip")}</button>
             <button class="icon-button emoji-button" id="emoji-button" type="button"
-              title="Insert emoji" aria-label="Insert emoji">☺</button>
+              title="Insert emoji" aria-label="Insert emoji">${icon("smile")}</button>
             <textarea id="message-input" rows="1" maxlength="5000"
               placeholder="Type a message" aria-label="Message"></textarea>
             <button class="send-button" id="send-button" type="submit"
-              aria-label="Send message" title="Send message">➤</button>
+              aria-label="Send message" title="Send message">${icon("send")}</button>
           </form>
           <p class="composer-hint">Enter to send <span>·</span> Shift + Enter for a new line</p>
         </section>
@@ -153,7 +166,8 @@ export function mountChat(root, currentUser, onLogout) {
 
     <dialog class="app-dialog" id="group-dialog"></dialog>
     <dialog class="app-dialog details-dialog" id="details-dialog"></dialog>
-    <dialog class="app-dialog edit-dialog" id="edit-dialog"></dialog>`;
+    <dialog class="app-dialog edit-dialog" id="edit-dialog"></dialog>
+    <dialog class="app-dialog account-dialog" id="account-dialog"></dialog>`;
 
   const shell = root.querySelector("#app-shell");
   const conversationList = root.querySelector("#conversation-list");
@@ -169,6 +183,7 @@ export function mountChat(root, currentUser, onLogout) {
   const groupDialog = root.querySelector("#group-dialog");
   const detailsDialog = root.querySelector("#details-dialog");
   const editDialog = root.querySelector("#edit-dialog");
+  const accountDialog = root.querySelector("#account-dialog");
 
   function titleFor(conversation) {
     if (conversation.conversation_type === "group") {
@@ -194,7 +209,7 @@ export function mountChat(root, currentUser, onLogout) {
     if (!visibleConversations.length) {
       conversationList.innerHTML = `
         <div class="empty-list">
-          <span class="empty-icon">✳</span>
+          <span class="empty-icon">${icon("sparkles")}</span>
           <strong>${activeFilter === "groups" ? "No groups yet" : "No conversations yet"}</strong>
           <p>Find a person or create a group to get started.</p>
         </div>`;
@@ -213,7 +228,8 @@ export function mountChat(root, currentUser, onLogout) {
       return `
         <button class="conversation-item ${selected ? "is-selected" : ""}"
           type="button" data-conversation-id="${conversation.id}">
-          <span class="avatar list-avatar ${online === true ? "avatar-online" : ""}">
+          <span class="avatar list-avatar ${avatarToneClass(title)}
+            ${online === true ? "avatar-online" : ""}">
             ${escapeHtml(conversationAvatar(conversation))}
           </span>
           <span class="conversation-copy">
@@ -244,6 +260,7 @@ export function mountChat(root, currentUser, onLogout) {
     }
     const status = root.querySelector("#chat-status");
     if (selectedConversation.conversation_type === "group") {
+      status.classList.remove("is-online", "is-offline");
       status.textContent = `${selectedConversation.members.length} members · ${
         socket?.authenticated ? "Live" : "Reconnecting"
       }`;
@@ -251,10 +268,13 @@ export function mountChat(root, currentUser, onLogout) {
     }
     const other = otherMembers(selectedConversation)[0];
     if (!other) {
+      status.classList.remove("is-online", "is-offline");
       status.textContent = socket?.authenticated ? "Live connection" : "Reconnecting…";
       return;
     }
     const isOnline = presence.get(other.user_id);
+    status.classList.toggle("is-online", isOnline === true);
+    status.classList.toggle("is-offline", isOnline === false);
     status.textContent = isOnline === true
       ? "Online"
       : (isOnline === false ? "Offline" : "Status unavailable");
@@ -297,6 +317,13 @@ export function mountChat(root, currentUser, onLogout) {
     conversationView.hidden = false;
     root.querySelector("#chat-name").textContent = titleFor(conversation);
     root.querySelector("#chat-avatar").textContent = conversationAvatar(conversation);
+    root.querySelector("#chat-avatar").classList.remove(
+      "avatar-tone-0", "avatar-tone-1", "avatar-tone-2",
+      "avatar-tone-3", "avatar-tone-4", "avatar-tone-5",
+    );
+    root.querySelector("#chat-avatar").classList.add(
+      avatarToneClass(titleFor(conversation)),
+    );
     root.querySelector("#chat-avatar").classList.toggle(
       "avatar-group",
       conversation.conversation_type === "group",
@@ -533,14 +560,15 @@ export function mountChat(root, currentUser, onLogout) {
       <div class="attachment-card">
         ${image && preview
           ? `<img class="attachment-preview" src="${escapeHtml(preview)}" alt="${fileName}">`
-          : `<span class="attachment-icon">${image ? "▧" : "↧"}</span>`}
+          : `<span class="attachment-icon">${icon(image ? "image" : "file")}</span>`}
         <span class="attachment-copy">
           <strong>${fileName}</strong>
           <small>${escapeHtml(formatFileSize(attachment.file_size))}</small>
         </span>
         <button class="icon-button attachment-download" type="button"
           data-action="download" data-path="${path}"
-          data-file-name="${fileName}" aria-label="Download ${fileName}">↓</button>
+          data-file-name="${fileName}" aria-label="Download ${fileName}">
+          ${icon("download")}</button>
       </div>`;
   }
 
@@ -573,7 +601,7 @@ export function mountChat(root, currentUser, onLogout) {
     const state = receiptState(message.id);
     return `
       <article class="message-row ${own ? "is-own" : ""}" data-message-id="${message.id}">
-        ${own ? "" : `<span class="avatar message-avatar">${escapeHtml(initials(message.sender_username))}</span>`}
+        ${own ? "" : `<span class="avatar message-avatar ${avatarToneClass(message.sender_username)}">${escapeHtml(initials(message.sender_username))}</span>`}
         <div class="message-body">
           ${own ? "" : `<span class="message-sender">${escapeHtml(message.sender_username)}</span>`}
           <div class="message-bubble">
@@ -587,9 +615,9 @@ export function mountChat(root, currentUser, onLogout) {
             ${messageReceiptMarkup(message)}
             <div class="message-actions">
               <button type="button" data-action="reply" data-message-id="${message.id}"
-                aria-label="Reply to message">↩</button>
+                aria-label="Reply to message">${icon("reply")}</button>
               <button type="button" data-action="toggle-reactions"
-                data-message-id="${message.id}" aria-label="Add reaction">☺</button>
+                data-message-id="${message.id}" aria-label="Add reaction">${icon("smilePlus")}</button>
               ${editButton}${deleteButton}
             </div>
           </div>
@@ -663,7 +691,7 @@ export function mountChat(root, currentUser, onLogout) {
         <span>${escapeHtml(replyTarget.content)}</span>
       </div>
       <button type="button" class="icon-button" id="cancel-reply"
-        aria-label="Cancel reply">×</button>`;
+        aria-label="Cancel reply">${icon("close")}</button>`;
     preview.querySelector("#cancel-reply").addEventListener("click", () => {
       replyTarget = null;
       renderReplyPreview();
@@ -822,7 +850,8 @@ export function mountChat(root, currentUser, onLogout) {
       <form class="dialog-form" id="edit-form">
         <div class="dialog-heading">
           <div><p class="eyebrow">MESSAGE</p><h2>Edit message</h2></div>
-          <button class="icon-button" type="button" data-close-dialog>×</button>
+          <button class="icon-button" type="button" data-close-dialog
+            aria-label="Close dialog">${icon("close")}</button>
         </div>
         <label for="edit-content">Updated message</label>
         <textarea id="edit-content" maxlength="5000" required>${escapeHtml(message.content)}</textarea>
@@ -881,10 +910,14 @@ export function mountChat(root, currentUser, onLogout) {
       resultsElement.innerHTML = eligible.length
         ? eligible.map((user) => `
           <button type="button" class="user-result" data-user-id="${user.id}">
-            <span class="avatar user-result-avatar">${escapeHtml(initials(user.username))}</span>
+            <span class="avatar user-result-avatar ${avatarToneClass(user.username)}">
+              ${escapeHtml(initials(user.username))}
+            </span>
             <span><strong>${escapeHtml(user.username)}</strong>
               <small>${escapeHtml(user.email)}</small></span>
-            <span class="user-result-action">${selectedIds.has(user.id) ? "Selected" : "＋"}</span>
+            <span class="user-result-action">${selectedIds.has(user.id)
+              ? icon("check")
+              : icon("plus")}</span>
           </button>`).join("")
         : '<p class="results-empty">No people found.</p>';
       resultsElement.querySelectorAll("[data-user-id]").forEach((button) => {
@@ -925,7 +958,8 @@ export function mountChat(root, currentUser, onLogout) {
       <form class="dialog-form" id="group-form">
         <div class="dialog-heading">
           <div><p class="eyebrow">BRING PEOPLE TOGETHER</p><h2>Create a group</h2></div>
-          <button class="icon-button" type="button" data-close-dialog>×</button>
+          <button class="icon-button" type="button" data-close-dialog
+            aria-label="Close dialog">${icon("close")}</button>
         </div>
         <label for="group-name">Group name</label>
         <input id="group-name" name="name" maxlength="100" required
@@ -951,7 +985,7 @@ export function mountChat(root, currentUser, onLogout) {
       groupDialog.querySelector("#selected-members").innerHTML =
         [...selected.values()].map((user) => `
           <button type="button" class="member-chip" data-remove-user="${user.id}">
-            ${escapeHtml(user.username)} <span>×</span>
+            ${escapeHtml(user.username)} <span>${icon("close")}</span>
           </button>`).join("");
       groupDialog.querySelectorAll("[data-remove-user]").forEach((button) => {
         button.addEventListener("click", () => {
@@ -1025,13 +1059,16 @@ export function mountChat(root, currentUser, onLogout) {
           <div class="dialog-heading">
             <div><p class="eyebrow">GROUP CONVERSATION</p>
               <h2>${escapeHtml(details.name)}</h2></div>
-            <button class="icon-button" type="button" data-close-dialog>×</button>
+            <button class="icon-button" type="button" data-close-dialog
+              aria-label="Close dialog">${icon("close")}</button>
           </div>
           <p class="details-subtitle">${details.members.length} members</p>
           <div class="group-member-list">
             ${details.members.map((member) => `
               <div class="group-member">
-                <span class="avatar">${escapeHtml(initials(member.username))}</span>
+                <span class="avatar ${avatarToneClass(member.username)}">
+                  ${escapeHtml(initials(member.username))}
+                </span>
                 <span><strong>${escapeHtml(member.username)}</strong>
                   <small>${member.role === "owner" ? "Group creator" : "Member"}</small></span>
                 ${isOwner && member.user_id !== currentUser.id
@@ -1111,6 +1148,109 @@ export function mountChat(root, currentUser, onLogout) {
     }
   }
 
+  function openAccountMenu() {
+    accountDialog.innerHTML = `
+      <div class="dialog-form">
+        <div class="dialog-heading">
+          <div><p class="eyebrow">ACCOUNT</p><h2>Account settings</h2></div>
+          <button class="icon-button" type="button" data-close-account
+            aria-label="Close account settings">${icon("close")}</button>
+        </div>
+        <div class="account-identity">
+          <span class="avatar avatar-self ${selfAvatarTone}">
+            ${escapeHtml(initials(currentUser.username))}
+          </span>
+          <span><strong>${escapeHtml(currentUser.username)}</strong>
+            <small>${escapeHtml(currentUser.email)}</small></span>
+        </div>
+        <button class="button button-soft account-action" id="sign-out-button"
+          type="button">Sign out</button>
+        <button class="button account-delete-link" id="begin-delete-account"
+          type="button">Delete account</button>
+      </div>`;
+    accountDialog.showModal();
+    accountDialog.querySelector("[data-close-account]").addEventListener(
+      "click",
+      () => accountDialog.close(),
+    );
+    accountDialog.querySelector("#sign-out-button").addEventListener("click", () => {
+      socket?.close();
+      accountDialog.close();
+      onLogout();
+    });
+    accountDialog.querySelector("#begin-delete-account").addEventListener(
+      "click",
+      showDeleteAccountConfirmation,
+    );
+  }
+
+  function showDeleteAccountConfirmation() {
+    accountDialog.innerHTML = `
+      <form class="dialog-form delete-account-form" id="delete-account-form">
+        <div class="dialog-heading">
+          <div><p class="eyebrow">PERMANENT ACTION</p><h2>Delete your account?</h2></div>
+          <button class="icon-button" type="button" data-close-account
+            aria-label="Close account settings">${icon("close")}</button>
+        </div>
+        <p class="delete-warning">
+          This cannot be undone. Your account, direct conversations, messages you sent,
+          and associated uploads will be deleted. In group chats, your messages are
+          removed and ownership transfers to a remaining member.
+        </p>
+        <label for="delete-account-password">Confirm your password</label>
+        <input id="delete-account-password" name="password" type="password"
+          autocomplete="current-password" required>
+        <p class="form-error" id="delete-account-error" role="alert"></p>
+        <label class="delete-confirmation">
+          <input id="delete-account-confirm" type="checkbox" required>
+          I understand this account deletion is permanent.
+        </label>
+        <div class="dialog-actions">
+          <button class="button button-soft" type="button" data-close-account>
+            Cancel
+          </button>
+          <button class="button account-delete-button" type="submit">
+            Delete account permanently
+          </button>
+        </div>
+      </form>`;
+    accountDialog.querySelectorAll("[data-close-account]").forEach((button) => {
+      button.addEventListener("click", () => accountDialog.close());
+    });
+    accountDialog.querySelector("#delete-account-form").addEventListener(
+      "submit",
+      async (event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        if (!form.reportValidity()) {
+          return;
+        }
+        const error = accountDialog.querySelector("#delete-account-error");
+        const button = form.querySelector('[type="submit"]');
+        button.disabled = true;
+        error.textContent = "";
+        try {
+          const result = await api("/auth/account", {
+            method: "DELETE",
+            body: {
+              password: accountDialog.querySelector("#delete-account-password").value,
+            },
+          });
+          socket?.close();
+          accountDialog.close();
+          onAccountDeleted(result.cleanup_warning || "");
+        } catch (requestError) {
+          error.textContent =
+            requestError.message || "Account deletion failed. Please try again.";
+        } finally {
+          if (button.isConnected) {
+            button.disabled = false;
+          }
+        }
+      },
+    );
+  }
+
   function leaveConversation() {
     socket?.close();
     socket = null;
@@ -1123,7 +1263,7 @@ export function mountChat(root, currentUser, onLogout) {
     renderConversationList();
   }
 
-  root.querySelector("#logout-button").addEventListener("click", onLogout);
+  root.querySelector("#account-menu-button").addEventListener("click", openAccountMenu);
   root.querySelector("#new-chat-button").addEventListener("click", () => {
     peopleSearch.focus();
   });
@@ -1224,6 +1364,11 @@ export function mountChat(root, currentUser, onLogout) {
   editDialog.addEventListener("click", (event) => {
     if (event.target === editDialog) {
       editDialog.close();
+    }
+  });
+  accountDialog.addEventListener("click", (event) => {
+    if (event.target === accountDialog) {
+      accountDialog.close();
     }
   });
   window.addEventListener("beforeunload", () => socket?.close());
