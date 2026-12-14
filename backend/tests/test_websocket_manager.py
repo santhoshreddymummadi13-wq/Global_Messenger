@@ -54,6 +54,23 @@ class ConnectionManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(recipient.events, [{"type": "message.created"}])
         self.assertEqual(sender.events, [])
 
+    async def test_send_to_user_delivers_to_multiple_sessions(self) -> None:
+        manager = ConversationConnectionManager()
+        first_session = FakeWebSocket()
+        second_session = FakeWebSocket()
+        manager.connect(3, first_session, 2, "recipient")
+        manager.connect(3, second_session, 2, "recipient")
+
+        sent_count = await manager.send_to_user(
+            3,
+            2,
+            {"type": "message.created"},
+        )
+
+        self.assertEqual(sent_count, 2)
+        self.assertEqual(first_session.events, [{"type": "message.created"}])
+        self.assertEqual(second_session.events, [{"type": "message.created"}])
+
     async def test_typing_indicator_expires_and_notifies_other_members(self) -> None:
         manager = ConversationConnectionManager()
         typer = FakeWebSocket()

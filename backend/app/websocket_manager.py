@@ -176,22 +176,25 @@ class ConversationConnectionManager:
         conversation_id: int,
         user_id: int,
         event: dict[str, object],
-    ) -> None:
+    ) -> int:
         connections = self._connections.get(conversation_id, {})
         recipients = tuple(
             (websocket, connection)
             for websocket, connection in connections.items()
             if connection.user_id == user_id
         )
+        sent_count = 0
         for websocket, connection in recipients:
             async with connection.send_lock:
                 try:
                     await websocket.send_json(event)
+                    sent_count += 1
                 except (OSError, RuntimeError, WebSocketDisconnect):
                     logger.debug("Removing a disconnected WebSocket client")
                     disconnected = self.disconnect(conversation_id, websocket)
                     if disconnected is not None:
                         await self._notify_disconnect(conversation_id, disconnected)
+        return sent_count
 
     async def broadcast(
         self,

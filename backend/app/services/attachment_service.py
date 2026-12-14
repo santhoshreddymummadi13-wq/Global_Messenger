@@ -15,6 +15,7 @@ from .message_service import (
     ConversationMembershipRequiredError,
     ConversationNotFoundError,
     MessageNotFoundError,
+    create_message_outbox_event,
     create_message_receipts,
 )
 
@@ -147,7 +148,11 @@ def create_attachment_message(
     storage_path: Path | None = None
     temporary_path: Path | None = None
     try:
-        conversation = db.get(Conversation, conversation_id)
+        conversation = db.scalar(
+            select(Conversation)
+            .where(Conversation.id == conversation_id)
+            .with_for_update()
+        )
         if conversation is None:
             raise ConversationNotFoundError
         is_member = db.scalar(
@@ -179,7 +184,7 @@ def create_attachment_message(
         )
         db.add(message)
         db.flush()
-        create_message_receipts(db, message)
+        recipient_ids = create_message_receipts(db, message)
 
         attachment = Attachment(
             message_id=message.id,
@@ -217,6 +222,7 @@ def create_attachment_message(
                 )
             ],
         )
+        create_message_outbox_event(db, message, result, recipient_ids)
         db.commit()
         committed = True
         return result

@@ -9,6 +9,7 @@ from ..models import (
     Conversation,
     ConversationMember,
     Message,
+    MessageOutboxEvent,
     MessageReaction,
     MessageReceipt,
     User,
@@ -24,6 +25,7 @@ from ..schemas import (
     ReplyMessageDetails,
     SendMessageRequest,
 )
+from ..settings import is_message_delivery_enabled
 
 DELETED_MESSAGE_PLACEHOLDER = "This message was deleted"
 
@@ -52,7 +54,7 @@ class UserReactionNotFoundError(Exception):
     pass
 
 
-def create_message_receipts(db: Session, message: Message) -> None:
+def create_message_receipts(db: Session, message: Message) -> list[int]:
     recipient_ids = db.scalars(
         select(ConversationMember.user_id).where(
             ConversationMember.conversation_id == message.conversation_id,
@@ -62,6 +64,29 @@ def create_message_receipts(db: Session, message: Message) -> None:
     db.add_all(
         MessageReceipt(message_id=message.id, user_id=user_id)
         for user_id in recipient_ids
+    )
+    return recipient_ids
+
+
+def create_message_outbox_event(
+    db: Session,
+    message: Message,
+    response: MessageResponse,
+    recipient_ids: list[int],
+) -> None:
+    if not is_message_delivery_enabled():
+        return
+    db.add(
+        MessageOutboxEvent(
+            event_type="message.created",
+            message_id=message.id,
+            conversation_id=message.conversation_id,
+            payload={
+                "type": "message.created",
+                "message": response.model_dump(mode="json"),
+            },
+            recipient_user_ids=recipient_ids,
+        )
     )
 
 
@@ -226,7 +251,11 @@ def send_message(
 ) -> MessageResponse:
     committed = False
     try:
-        conversation = db.get(Conversation, conversation_id)
+        conversation = db.scalar(
+            select(Conversation)
+            .where(Conversation.id == conversation_id)
+            .with_for_update()
+        )
         if conversation is None:
             raise ConversationNotFoundError
 
@@ -261,7 +290,7 @@ def send_message(
         db.add(message)
         db.flush()
         db.refresh(message)
-        create_message_receipts(db, message)
+        recipient_ids = create_message_receipts(db, message)
 
         result = MessageResponse(
             id=message.id,
@@ -277,6 +306,7 @@ def send_message(
             reactions=[],
             attachments=[],
         )
+        create_message_outbox_event(db, message, result, recipient_ids)
         db.commit()
         committed = True
         return result

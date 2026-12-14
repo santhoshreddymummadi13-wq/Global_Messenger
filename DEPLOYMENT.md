@@ -20,17 +20,17 @@ Neon is an alternative managed PostgreSQL provider if you prefer separating the 
 
 - `render.yaml` defines the API start/build commands, `/db-health` health check, production environment flags, one instance, a persistent attachment disk, and prompts for secrets/URLs. It does not create a database or deploy anything by itself.
 - `backend/.env.example` documents local settings without credentials.
-- `backend/Dockerfile`, `frontend/Dockerfile`, `docker-compose.yml`, and `.dockerignore` support local container builds. Docker Compose connects to an existing PostgreSQL database; it does not create a database container.
+- `backend/Dockerfile`, `frontend/Dockerfile`, `docker-compose.yml`, and `.dockerignore` support local container builds. Compose adds RabbitMQ, a Celery worker, and an outbox publisher while connecting to the existing PostgreSQL database; it does not create a database container.
 - The root `.env.example` is a Docker Compose template. Keep the root `.env` private; it is separate from `backend/.env` used when running the Python backend outside Docker.
 - The frontend image generates `runtime-config.js` from container environment variables at startup. This only changes the image filesystem; the tracked `frontend/runtime-config.js` remains the Render/Cloudflare configuration.
 - `backend/app/database.py` accepts the standard `postgresql://` URL that providers commonly expose and selects the installed psycopg driver. In production it rejects loopback database hosts and adds `sslmode=require` if the provider URL does not already specify SSL.
-- `DATABASE_AUTO_CREATE` preserves local development behavior but defaults to `false` in production. Account recovery adds one table through the additive SQL migration at `backend/migrations/0001_password_reset_tokens.sql`; apply it to the hosted database before deploying this version. Back up the database first and do not use table-dropping migrations.
+- `DATABASE_AUTO_CREATE` preserves local development behavior but defaults to `false` in production. Account recovery and reliable message delivery use additive SQL migrations at `backend/migrations/0001_password_reset_tokens.sql` and `backend/migrations/0002_message_delivery_outbox.sql`; apply the required migrations before enabling their features. Back up the database first and do not use table-dropping migrations.
 - `ATTACHMENTS_DIRECTORY` lets the existing attachment service write to the Render disk instead of the ephemeral app directory.
 - `frontend/runtime-config.js` is the public, non-secret frontend configuration. The production API and WSS URLs are intentionally not committed.
 
 ## Run locally with Docker Compose
 
-This setup runs the existing FastAPI application and static frontend, while connecting directly to Neon. It does not start PostgreSQL or alter Render/Cloudflare deployments.
+This setup runs the existing FastAPI application, static frontend, RabbitMQ, a Celery worker, and the transactional-outbox dispatcher, while connecting directly to Neon. It does not start PostgreSQL or alter Render/Cloudflare deployments.
 
 1. Copy the Docker template to a root `.env` and edit it. Do not copy it over `backend/.env`:
 
@@ -39,13 +39,13 @@ Copy-Item .env.example .env
 notepad .env
 ```
 
-Set `DATABASE_URL` to the Neon connection URL for `global_messenger_db` (include `sslmode=require`) and set `JWT_SECRET_KEY` to a new random secret of at least 32 bytes. For example, generate a value with:
+Set `DATABASE_URL` to the Neon connection URL for `global_messenger_db` (include `sslmode=require`), set `JWT_SECRET_KEY` to a new random secret of at least 32 bytes, and replace the RabbitMQ password and internal delivery token placeholders. `CELERY_BROKER_URL` must use the same RabbitMQ username/password as `RABBITMQ_DEFAULT_USER` and `RABBITMQ_DEFAULT_PASS`. URL-encode credentials if they contain reserved URL characters. Generate URL-safe values with:
 
 ```powershell
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-The template defaults to `DATABASE_AUTO_CREATE=false` to avoid automatic schema changes to the existing database. Ensure the current schema is present, including `backend/migrations/0001_password_reset_tokens.sql` if account recovery is needed. Apply migrations yourself with a PostgreSQL client; Compose does not run migrations. Use a direct, unpooled Neon connection for that separate migration step; keep the existing application connection URL in `DATABASE_URL`.
+Use separate generated values for `JWT_SECRET_KEY`, `RABBITMQ_DEFAULT_PASS`, and `INTERNAL_DELIVERY_TOKEN`. The template defaults to `DATABASE_AUTO_CREATE=false` to avoid automatic schema changes to the existing database. Apply `backend/migrations/0001_password_reset_tokens.sql` if account recovery is needed, then apply `backend/migrations/0002_message_delivery_outbox.sql` before starting the queue-enabled Compose stack. Apply migrations yourself with a PostgreSQL client; Compose does not run migrations. Use a direct, unpooled Neon connection for that separate migration step; keep the existing application connection URL in `DATABASE_URL`.
 
 2. Build and start the containers:
 
@@ -54,9 +54,9 @@ docker compose build
 docker compose up -d
 ```
 
-Open the frontend at <http://localhost:8080>. The API is published at <http://localhost:8000>. The browser-facing API and WebSocket URLs intentionally use `localhost`, not the Compose service name `backend`: those requests originate in the user's browser. The backend CORS/WebSocket origin allowlist defaults to `http://localhost:8080` and `http://127.0.0.1:8080`.
+Open the frontend at <http://localhost:8080>. The API is published at <http://localhost:8000>. RabbitMQ's management UI is at <http://localhost:15672> and is bound to the local machine only. The browser-facing API and WebSocket URLs intentionally use `localhost`, not the Compose service name `backend`: those requests originate in the user's browser. The backend CORS/WebSocket origin allowlist defaults to `http://localhost:8080` and `http://127.0.0.1:8080`.
 
-The backend runs as a non-root user. Uploaded files are stored in the named `attachment-data` volume so they survive container replacement. The backend health check verifies the app process, and the frontend health check verifies Nginx.
+The backend runs as a non-root user. Uploaded files, RabbitMQ messages, and queue definitions are stored in named `attachment-data` and `rabbitmq-data` volumes so they survive container replacement. The backend health check verifies the API process, the frontend health check verifies Nginx, RabbitMQ has a broker health check, and the Celery worker health check uses `inspect ping`.
 
 3. Check container status and health:
 
@@ -65,9 +65,10 @@ docker compose ps
 Invoke-RestMethod http://localhost:8000/health
 Invoke-RestMethod http://localhost:8000/db-health
 Invoke-WebRequest http://localhost:8080/health
+docker compose exec celery-worker celery -A backend.app.celery_app:celery_app inspect ping
 ```
 
-`/health` checks the API process; `/db-health` also checks its Neon connection. FastAPI's interactive API documentation is available at <http://localhost:8000/docs>.
+`/health` checks the API process; `/db-health` also checks its Neon connection. FastAPI's interactive API documentation is available at <http://localhost:8000/docs>. In RabbitMQ management, confirm the durable `message_delivery` queue exists; permanently failed Celery deliveries are routed to `message_delivery.dead`.
 
 4. Test an authenticated API request using an existing account:
 
@@ -83,7 +84,7 @@ Invoke-RestMethod -Uri http://localhost:8000/auth/me -Headers @{ Authorization =
 View logs with:
 
 ```powershell
-docker compose logs -f backend frontend
+docker compose logs -f backend celery-worker outbox-publisher rabbitmq
 ```
 
 Stop and remove the containers with:
@@ -93,6 +94,24 @@ docker compose down
 ```
 
 `docker compose down` keeps the named attachment volume. Do not add `-v` unless you intentionally want to delete uploaded files. The root `.env` is not included in either image; do not commit it. If you change the frontend host port, update its `FRONTEND_ORIGINS`, `FRONTEND_BASE_URL`, and frontend API/WebSocket URLs in `.env` to match.
+
+### Reliable message delivery flow
+
+With `MESSAGE_DELIVERY_ENABLED=true` (set by Compose), each text or attachment message and its `message.created` outbox event commit together in Neon. The outbox publisher sends a persistent Celery task to the durable RabbitMQ queue and marks the event published only after the broker confirms publication. The Celery worker uses late acknowledgement, retries transient failures with exponential backoff and jitter, and routes permanently failed tasks to the durable dead-letter queue. Duplicate task execution is guarded by the outbox event's processed state; clients also upsert messages by the existing message ID.
+
+Celery's worker-control (pidbox), reply, and worker-event (Gossip) queues are temporary, exclusive queues. This preserves remote-control, worker discovery, and event features while avoiding RabbitMQ 4.x's deprecated transient non-exclusive queue declaration. Task queues remain durable and persistent; retries, acknowledgements, and the outbox flow are unchanged.
+
+The worker calls a token-protected internal endpoint on the API container, which forwards the existing `message.created` WebSocket event to every connected session for current conversation members. The queue is only a delivery/notification mechanism: messages and outbox state remain in PostgreSQL. If a recipient is offline, the message remains available through the existing conversation-history API and is loaded when that conversation is reopened. RabbitMQ acceptance or WebSocket socket-write success does not mark a message `DELIVERED`; the existing client delivery/read acknowledgements persist receipt timestamps in PostgreSQL.
+
+For a safe two-account check, sign in as two users who share a conversation. Keep both conversations open and send a message to verify live delivery. Then close the recipient's session, send another message, reopen the recipient session, and verify that history contains it in chronological order and its receipt updates only after the client acknowledgement. Restart the worker to check that RabbitMQ retains queued tasks:
+
+```powershell
+docker compose restart celery-worker
+docker compose ps
+docker compose logs --tail 100 celery-worker outbox-publisher
+```
+
+The existing WebSocket manager is process-local. This Compose configuration intentionally runs one API service; multi-instance deployments need shared WebSocket coordination before scaling.
 
 ## Deploy sequence
 
@@ -150,6 +169,8 @@ These are public addresses, not secrets. If `websocketBaseUrl` is empty, the app
 
 ### 4. Production environment variables
 
+The existing Render blueprint is not automatically provisioned with RabbitMQ, a Celery worker, or an outbox publisher. Keep `MESSAGE_DELIVERY_ENABLED=false` there to preserve the existing in-process WebSocket delivery. To enable queue delivery on another host, provision all three queue components, apply the outbox migration, then set the same broker URL and internal token in the appropriate API/worker services.
+
 | Variable | Production value |
 | --- | --- |
 | `APP_ENV` | `production` |
@@ -165,6 +186,10 @@ These are public addresses, not secrets. If `websocketBaseUrl` is empty, the app
 | `SMTP_PASSWORD` | SMTP login password (optional if the server does not require auth) |
 | `SMTP_FROM_EMAIL` | Sender address accepted by the SMTP provider |
 | `SMTP_USE_SSL` | `true` for implicit TLS (usually port 465); otherwise STARTTLS |
+| `MESSAGE_DELIVERY_ENABLED` | `true` only after the outbox migration, RabbitMQ, worker, and publisher are ready |
+| `CELERY_BROKER_URL` | Private AMQP URL supplied to the worker and outbox publisher |
+| `INTERNAL_DELIVERY_TOKEN` | Shared random secret for worker-to-API WebSocket fan-out |
+| `DELIVERY_API_URL` | Internal API URL reachable from the worker |
 
 Password reset stays unavailable until `FRONTEND_BASE_URL`, `SMTP_HOST`, and
 `SMTP_FROM_EMAIL` are configured. Configure SMTP credentials as a pair when

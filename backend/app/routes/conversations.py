@@ -64,7 +64,6 @@ from ..services.message_service import (
     MessageNotOwnedByUserError,
     mark_message_delivered,
     mark_message_read,
-    mark_messages_delivered,
     get_message_receipts,
     UserReactionNotFoundError,
     ReplyMessageNotFoundError,
@@ -75,7 +74,7 @@ from ..services.message_service import (
     set_message_reaction,
     send_message,
 )
-from ..settings import get_frontend_origins
+from ..settings import get_frontend_origins, is_message_delivery_enabled
 from ..websocket_manager import connection_manager
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
@@ -127,23 +126,6 @@ def _save_websocket_message(
         if sender is None or not sender.is_active:
             raise WebSocketUserUnavailableError
         return send_message(db, conversation_id, sender, data)
-    finally:
-        db.close()
-
-
-def _mark_delivered_in_new_session(
-    conversation_id: int,
-    message_id: int,
-    user_ids: set[int],
-) -> tuple[int, dict[int, datetime]]:
-    db = SessionLocal()
-    try:
-        return mark_messages_delivered(
-            db,
-            conversation_id,
-            message_id,
-            user_ids,
-        )
     finally:
         db.close()
 
@@ -433,49 +415,14 @@ async def upload_attachment_message(
             content,
             caption,
         )
-        event = {
-            "type": "message.created",
-            "message": message.model_dump(mode="json"),
-        }
-        delivered_user_ids = await connection_manager.broadcast(
-            conversation_id,
-            event,
-        )
-        if delivered_user_ids:
-            try:
-                sender_id, delivered_at = await run_in_threadpool(
-                    _mark_delivered_in_new_session,
-                    conversation_id,
-                    message.id,
-                    delivered_user_ids,
-                )
-            except SQLAlchemyError:
-                logger.exception(
-                    "Could not persist delivery receipts for an attachment"
-                )
-                await connection_manager.send_to_user(
-                    conversation_id,
-                    current_user.id,
-                    {
-                        "type": "delivery_status.error",
-                        "conversation_id": conversation_id,
-                        "message_id": message.id,
-                        "detail": "The attachment was sent, but delivery status could not be saved.",
-                    },
-                )
-            else:
-                for recipient_id, timestamp in delivered_at.items():
-                    await connection_manager.send_to_user(
-                        conversation_id,
-                        sender_id,
-                        {
-                            "type": "message.delivered",
-                            "conversation_id": conversation_id,
-                            "message_id": message.id,
-                            "user_id": recipient_id,
-                            "delivered_at": timestamp.isoformat(),
-                        },
-                    )
+        if not is_message_delivery_enabled():
+            await connection_manager.broadcast(
+                conversation_id,
+                {
+                    "type": "message.created",
+                    "message": message.model_dump(mode="json"),
+                },
+            )
         return message
     except ConversationNotFoundError as exc:
         raise HTTPException(
@@ -1080,41 +1027,23 @@ async def conversation_websocket(
                 "type": "message.created",
                 "message": message.model_dump(mode="json"),
             }
-            delivered_user_ids = await connection_manager.broadcast(
-                conversation_id,
-                event,
-                exclude=websocket,
-            )
-            await connection_manager.send_to(conversation_id, websocket, event)
-            if delivered_user_ids:
-                try:
-                    sender_id, delivered_at = await run_in_threadpool(
-                        _mark_delivered_in_new_session,
-                        conversation_id,
-                        message.id,
-                        delivered_user_ids,
-                    )
-                except SQLAlchemyError:
-                    logger.exception("Could not persist message delivery receipts")
-                    await _send_websocket_error(
-                        websocket,
-                        conversation_id,
-                        "receipt_save_failed",
-                        "The message was sent, but delivery status could not be saved.",
-                    )
-                    continue
-                for recipient_id, timestamp in delivered_at.items():
-                    await connection_manager.send_to_user(
-                        conversation_id,
-                        sender_id,
-                        {
-                            "type": "message.delivered",
-                            "conversation_id": conversation_id,
-                            "message_id": message.id,
-                            "user_id": recipient_id,
-                            "delivered_at": timestamp.isoformat(),
-                        },
-                    )
+            if is_message_delivery_enabled():
+                await connection_manager.send_to_user(
+                    conversation_id,
+                    user_id,
+                    event,
+                )
+            else:
+                await connection_manager.broadcast(
+                    conversation_id,
+                    event,
+                    exclude=websocket,
+                )
+                await connection_manager.send_to(
+                    conversation_id,
+                    websocket,
+                    event,
+                )
     except WebSocketDisconnect:
         pass
     finally:

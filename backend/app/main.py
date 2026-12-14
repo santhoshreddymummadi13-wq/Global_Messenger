@@ -12,7 +12,11 @@ from . import models as _models
 from .database import APP_ENV, Base, DATABASE_NAME, engine
 from .routes.auth import router as auth_router
 from .routes.conversations import router as conversations_router
-from .routes.users import router as users_router
+from .routes.internal_delivery import router as internal_delivery_router
+from .routes.users import (
+    availability_router,
+    router as users_router,
+)
 from .settings import get_frontend_origins
 
 
