@@ -1,10 +1,6 @@
 from logging import getLogger
 from urllib.parse import quote
 
-import time
-from collections import defaultdict
-from threading import Lock
-
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
@@ -51,38 +47,35 @@ from ..services.email_service import (
     get_email_settings,
     send_password_reset_email,
 )
+from ..services.rate_limit_service import enforce_ip_rate_limit
 from ..websocket_manager import connection_manager
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
 logger = getLogger(__name__)
-_rate_windows: dict[str, list[float]] = defaultdict(list)
-_rate_lock = Lock()
-
-
-def auth_rate_limit(request: Request, limit: int, window_seconds: int) -> None:
-    now = time.monotonic()
-    key = f"{request.client.host if request.client else 'unknown'}:{request.url.path}"
-    with _rate_lock:
-        timestamps = [
-            timestamp
-            for timestamp in _rate_windows[key]
-            if now - timestamp < window_seconds
-        ]
-        if len(timestamps) >= limit:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Too many requests. Please try again later.",
-            )
-        timestamps.append(now)
-        _rate_windows[key] = timestamps
 
 
 def login_rate_limit(request: Request) -> None:
-    auth_rate_limit(request, limit=10, window_seconds=60)
+    enforce_ip_rate_limit(request, scope="login")
+
+
+def register_rate_limit(request: Request) -> None:
+    enforce_ip_rate_limit(request, scope="register")
 
 
 def forgot_password_rate_limit(request: Request) -> None:
-    auth_rate_limit(request, limit=5, window_seconds=60)
+    enforce_ip_rate_limit(
+        request,
+        scope="password_reset",
+        bucket="password_reset:forgot",
+    )
+
+
+def reset_password_rate_limit(request: Request) -> None:
+    enforce_ip_rate_limit(
+        request,
+        scope="password_reset",
+        bucket="password_reset:reset",
+    )
 
 
 @router.post(
@@ -93,6 +86,7 @@ def forgot_password_rate_limit(request: Request) -> None:
 def register(
     data: UserRegistration,
     db: Session = Depends(get_db),
+    _: None = Depends(register_rate_limit),
 ) -> User:
     try:
         return register_user(db, data)
@@ -187,6 +181,7 @@ def forgot_password(
 def complete_password_reset(
     data: ResetPasswordRequest,
     db: Session = Depends(get_db),
+    _: None = Depends(reset_password_rate_limit),
 ) -> MessageResponseModel:
     try:
         reset_password(db, data.token, data.new_password)

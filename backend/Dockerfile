@@ -13,8 +13,7 @@ RUN groupadd --system app \
     && chown app:app /app/received_files
 
 COPY backend/requirements.txt /tmp/requirements.txt
-RUN python -c "from pathlib import Path; p = Path('/tmp/requirements.txt'); p.write_text(p.read_text(encoding='utf-16'), encoding='utf-8')" \
-    && pip install --requirement /tmp/requirements.txt \
+RUN pip install --requirement /tmp/requirements.txt \
     && rm /tmp/requirements.txt
 
 COPY --chown=app:app backend/ /app/backend/

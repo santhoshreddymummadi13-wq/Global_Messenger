@@ -17,6 +17,7 @@ from ..services.auth_service import (
     email_available,
     username_available,
 )
+from ..services.rate_limit_service import enforce_user_rate_limit
 from ..services.user_service import (
     UserProfileConflictError,
     deactivate_user,
@@ -138,11 +139,18 @@ async def deactivate_registered_user(
     return result
 
 
+def user_search_rate_limit(
+    current_user: User = Depends(get_current_user),
+) -> None:
+    enforce_user_rate_limit(current_user.id, scope="user_search")
+
+
 @router.get("/search", response_model=list[UserSearchResponse])
 def search_registered_users(
     q: str = Query(..., max_length=254),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    _: None = Depends(user_search_rate_limit),
 ) -> list[User]:
     query = q.strip()
     if not query:

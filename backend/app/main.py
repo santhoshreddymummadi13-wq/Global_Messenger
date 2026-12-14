@@ -1,7 +1,6 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import logging
-import os
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,19 +16,14 @@ from .routes.users import (
     availability_router,
     router as users_router,
 )
-from .settings import get_frontend_origins
+from .services.rate_limit_service import (
+    check_redis_health,
+    close_redis_client,
+)
+from .settings import get_frontend_origins, read_boolean_setting
 
 
-def _read_boolean_setting(name: str, default: bool) -> bool:
-    value = os.getenv(name, str(default)).strip().lower()
-    if value in {"1", "true", "yes"}:
-        return True
-    if value in {"0", "false", "no"}:
-        return False
-    raise RuntimeError(f"{name} must be set to true or false")
-
-
-DATABASE_AUTO_CREATE = _read_boolean_setting(
+DATABASE_AUTO_CREATE = read_boolean_setting(
     "DATABASE_AUTO_CREATE",
     default=APP_ENV != "production",
 )
@@ -39,7 +33,10 @@ DATABASE_AUTO_CREATE = _read_boolean_setting(
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     if DATABASE_AUTO_CREATE:
         Base.metadata.create_all(bind=engine)
-    yield
+    try:
+        yield
+    finally:
+        close_redis_client()
 
 
 app = FastAPI(title="Global Messenger API", lifespan=lifespan)
@@ -80,3 +77,16 @@ def database_health_check() -> dict[str, str]:
         ) from exc
 
     return {"status": "connected", "database": DATABASE_NAME}
+
+
+@app.get("/redis-health")
+def redis_health_check() -> dict[str, str]:
+    if not check_redis_health():
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "status": "unavailable",
+                "message": "Check the Redis service and REDIS_URL.",
+            },
+        )
+    return {"status": "connected"}

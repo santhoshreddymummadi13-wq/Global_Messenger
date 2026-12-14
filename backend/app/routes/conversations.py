@@ -74,11 +74,18 @@ from ..services.message_service import (
     set_message_reaction,
     send_message,
 )
+from ..services.rate_limit_service import enforce_user_rate_limit
 from ..settings import get_frontend_origins, is_message_delivery_enabled
 from ..websocket_manager import connection_manager
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
 logger = logging.getLogger(__name__)
+
+
+def message_send_rate_limit(
+    current_user: User = Depends(get_current_user),
+) -> None:
+    enforce_user_rate_limit(current_user.id, scope="message_send")
 
 
 class WebSocketUserUnavailableError(Exception):
@@ -368,6 +375,7 @@ def create_message(
     conversation_id: int = Path(gt=0),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    _: None = Depends(message_send_rate_limit),
 ) -> MessageResponse:
     try:
         return send_message(db, conversation_id, current_user, data)
@@ -399,6 +407,7 @@ async def upload_attachment_message(
     conversation_id: int = Path(gt=0),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    _: None = Depends(message_send_rate_limit),
 ) -> MessageResponse:
     try:
         content = await run_in_threadpool(
@@ -976,6 +985,23 @@ async def conversation_websocket(
                     conversation_id,
                     "invalid_message",
                     "Provide non-empty message content and an optional valid reply_to_message_id.",
+                )
+                continue
+
+            try:
+                await run_in_threadpool(
+                    enforce_user_rate_limit,
+                    user_id,
+                    scope="message_send",
+                )
+            except HTTPException as exc:
+                await _send_websocket_error(
+                    websocket,
+                    conversation_id,
+                    "rate_limited"
+                    if exc.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+                    else "rate_limit_unavailable",
+                    str(exc.detail),
                 )
                 continue
 

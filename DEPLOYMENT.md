@@ -20,8 +20,8 @@ Neon is an alternative managed PostgreSQL provider if you prefer separating the 
 
 - `render.yaml` defines the API start/build commands, `/db-health` health check, production environment flags, one instance, a persistent attachment disk, and prompts for secrets/URLs. It does not create a database or deploy anything by itself.
 - `backend/.env.example` documents local settings without credentials.
-- `backend/Dockerfile`, `frontend/Dockerfile`, `docker-compose.yml`, and `.dockerignore` support local container builds. Compose adds RabbitMQ, a Celery worker, and an outbox publisher while connecting to the existing PostgreSQL database; it does not create a database container.
-- The root `.env.example` is a Docker Compose template. Keep the root `.env` private; it is separate from `backend/.env` used when running the Python backend outside Docker.
+- `backend/Dockerfile`, `frontend/Dockerfile`, `docker-compose.yml`, and `.dockerignore` support full container builds. Compose runs six services (`backend`, `frontend`, `redis`, `rabbitmq`, `celery-worker`, and `outbox-publisher`) on a shared internal `global-messenger` bridge network while connecting to the existing Neon PostgreSQL database; it does not create a local database container.
+- The root `.env.example` is a Docker Compose template (including `REDIS_URL`, `RATE_LIMIT_*`, RabbitMQ, Celery, and Neon variables). Keep the root `.env` private; it is separate from `backend/.env` used when running the Python backend outside Docker.
 - The frontend image generates `runtime-config.js` from container environment variables at startup. This only changes the image filesystem; the tracked `frontend/runtime-config.js` remains the Render/Cloudflare configuration.
 - `backend/app/database.py` accepts the standard `postgresql://` URL that providers commonly expose and selects the installed psycopg driver. In production it rejects loopback database hosts and adds `sslmode=require` if the provider URL does not already specify SSL.
 - `DATABASE_AUTO_CREATE` preserves local development behavior but defaults to `false` in production. Account recovery and reliable message delivery use additive SQL migrations at `backend/migrations/0001_password_reset_tokens.sql` and `backend/migrations/0002_message_delivery_outbox.sql`; apply the required migrations before enabling their features. Back up the database first and do not use table-dropping migrations.
@@ -30,7 +30,7 @@ Neon is an alternative managed PostgreSQL provider if you prefer separating the 
 
 ## Run locally with Docker Compose
 
-This setup runs the existing FastAPI application, static frontend, RabbitMQ, a Celery worker, and the transactional-outbox dispatcher, while connecting directly to Neon. It does not start PostgreSQL or alter Render/Cloudflare deployments.
+This setup runs all six services — the FastAPI backend, static Nginx frontend, Redis (for atomic rate limiting), RabbitMQ (message broker), a Celery worker, and the transactional-outbox dispatcher — while connecting directly to Neon PostgreSQL. It does not start PostgreSQL or alter Render/Cloudflare deployments.
 
 1. Copy the Docker template to a root `.env` and edit it. Do not copy it over `backend/.env`:
 
@@ -39,24 +39,25 @@ Copy-Item .env.example .env
 notepad .env
 ```
 
-Set `DATABASE_URL` to the Neon connection URL for `global_messenger_db` (include `sslmode=require`), set `JWT_SECRET_KEY` to a new random secret of at least 32 bytes, and replace the RabbitMQ password and internal delivery token placeholders. `CELERY_BROKER_URL` must use the same RabbitMQ username/password as `RABBITMQ_DEFAULT_USER` and `RABBITMQ_DEFAULT_PASS`. URL-encode credentials if they contain reserved URL characters. Generate URL-safe values with:
+Set `DATABASE_URL` to the Neon connection URL for `global_messenger_db` (include `sslmode=require`), set `JWT_SECRET_KEY` to a new random secret of at least 32 bytes, keep `REDIS_URL=redis://redis:6379/0` (with optional `RATE_LIMIT_*` overrides), and replace the RabbitMQ password and internal delivery token placeholders. `CELERY_BROKER_URL` must use the same RabbitMQ username/password as `RABBITMQ_DEFAULT_USER` and `RABBITMQ_DEFAULT_PASS` (Celery continues using RabbitMQ as its broker, while Redis is dedicated to API rate limiting). URL-encode credentials if they contain reserved URL characters. Generate URL-safe values with:
 
 ```powershell
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-Use separate generated values for `JWT_SECRET_KEY`, `RABBITMQ_DEFAULT_PASS`, and `INTERNAL_DELIVERY_TOKEN`. The template defaults to `DATABASE_AUTO_CREATE=false` to avoid automatic schema changes to the existing database. Apply `backend/migrations/0001_password_reset_tokens.sql` if account recovery is needed, then apply `backend/migrations/0002_message_delivery_outbox.sql` before starting the queue-enabled Compose stack. Apply migrations yourself with a PostgreSQL client; Compose does not run migrations. Use a direct, unpooled Neon connection for that separate migration step; keep the existing application connection URL in `DATABASE_URL`.
+Use separate generated values for `JWT_SECRET_KEY`, `RABBITMQ_DEFAULT_PASS`, and `INTERNAL_DELIVERY_TOKEN`. The template defaults to `DATABASE_AUTO_CREATE=false` to avoid automatic schema changes to the existing database. Apply `backend/migrations/0001_password_reset_tokens.sql`, `backend/migrations/0002_message_delivery_outbox.sql`, and `backend/migrations/0003_user_management.sql` before starting the queue-enabled Compose stack. Apply migrations yourself with a PostgreSQL client; Compose does not run migrations. Use a direct, unpooled Neon connection for that separate migration step; keep the existing application connection URL in `DATABASE_URL`.
 
-2. Build and start the containers:
+2. Validate, build, and start the containers:
 
 ```powershell
+docker compose config
 docker compose build
 docker compose up -d
 ```
 
-Open the frontend at <http://localhost:8080>. The API is published at <http://localhost:8000>. RabbitMQ's management UI is at <http://localhost:15672> and is bound to the local machine only. The browser-facing API and WebSocket URLs intentionally use `localhost`, not the Compose service name `backend`: those requests originate in the user's browser. The backend CORS/WebSocket origin allowlist defaults to `http://localhost:8080` and `http://127.0.0.1:8080`.
+Open the frontend at <http://localhost:8080>. The API is published at <http://localhost:8000>. RabbitMQ's management UI is at <http://localhost:15672> and is bound to the local machine only. Redis runs internally on the `global-messenger` Docker network without exposing port 6379 to the host. The browser-facing API and WebSocket URLs intentionally use `localhost`, not the Compose service name `backend`: those requests originate in the user's browser. The backend CORS/WebSocket origin allowlist defaults to `http://localhost:8080` and `http://127.0.0.1:8080`.
 
-The backend runs as a non-root user. Uploaded files, RabbitMQ messages, and queue definitions are stored in named `attachment-data` and `rabbitmq-data` volumes so they survive container replacement. The backend health check verifies the API process, the frontend health check verifies Nginx, RabbitMQ has a broker health check, and the Celery worker health check uses `inspect ping`.
+The backend runs as a non-root `app` user. Uploaded files, RabbitMQ messages/queue definitions, and Redis AOF rate-limit state are stored in named `attachment-data`, `rabbitmq-data`, and `redis-data` volumes so they survive container replacement. The backend health check verifies the API process, `/redis-health` checks Redis connectivity, the frontend health check verifies Nginx, Redis uses `redis-cli ping`, RabbitMQ uses `rabbitmq-diagnostics -q ping`, and the Celery worker health check uses `inspect ping`.
 
 3. Check container status and health:
 
@@ -64,11 +65,14 @@ The backend runs as a non-root user. Uploaded files, RabbitMQ messages, and queu
 docker compose ps
 Invoke-RestMethod http://localhost:8000/health
 Invoke-RestMethod http://localhost:8000/db-health
+Invoke-RestMethod http://localhost:8000/redis-health
 Invoke-WebRequest http://localhost:8080/health
+docker compose exec redis redis-cli ping
+docker compose exec rabbitmq rabbitmq-diagnostics -q ping
 docker compose exec celery-worker celery -A backend.app.celery_app:celery_app inspect ping
 ```
 
-`/health` checks the API process; `/db-health` also checks its Neon connection. FastAPI's interactive API documentation is available at <http://localhost:8000/docs>. In RabbitMQ management, confirm the durable `message_delivery` queue exists; permanently failed Celery deliveries are routed to `message_delivery.dead`.
+`/health` checks the API process; `/db-health` checks its Neon connection; `/redis-health` checks Redis connectivity. Note that if Redis becomes unavailable later, `/health` remains healthy and rate limiting fails open by default (`RATE_LIMIT_FAIL_OPEN=true`) so users are not locked out by a Redis outage. FastAPI's interactive API documentation is available at <http://localhost:8000/docs>. In RabbitMQ management, confirm the durable `message_delivery` queue exists; permanently failed Celery deliveries are routed to `message_delivery.dead`.
 
 4. Test an authenticated API request using an existing account:
 
@@ -84,7 +88,7 @@ Invoke-RestMethod -Uri http://localhost:8000/auth/me -Headers @{ Authorization =
 View logs with:
 
 ```powershell
-docker compose logs -f backend celery-worker outbox-publisher rabbitmq
+docker compose logs -f backend redis celery-worker outbox-publisher rabbitmq frontend
 ```
 
 Stop and remove the containers with:
@@ -190,6 +194,10 @@ The existing Render blueprint is not automatically provisioned with RabbitMQ, a 
 | `CELERY_BROKER_URL` | Private AMQP URL supplied to the worker and outbox publisher |
 | `INTERNAL_DELIVERY_TOKEN` | Shared random secret for worker-to-API WebSocket fan-out |
 | `DELIVERY_API_URL` | Internal API URL reachable from the worker |
+| `REDIS_URL` | Managed Redis URL (for example Render Key Value / Redis) for shared API rate limiting |
+| `RATE_LIMIT_ENABLED` | `true` to enable Redis-backed rate limiting |
+| `RATE_LIMIT_FAIL_OPEN` | `true` so a Redis outage does not block API traffic (`false` returns HTTP 503) |
+| `RATE_LIMIT_*_MAX_REQUESTS` / `*_WINDOW_SECONDS` | Per-endpoint request limits for login, registration, password reset, user search, and message sending |
 
 Password reset stays unavailable until `FRONTEND_BASE_URL`, `SMTP_HOST`, and
 `SMTP_FROM_EMAIL` are configured. Configure SMTP credentials as a pair when
