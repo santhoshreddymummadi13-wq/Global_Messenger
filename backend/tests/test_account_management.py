@@ -260,129 +260,40 @@ class AccountManagementTestCase(unittest.TestCase):
                 [],
             )
 
-    def test_delete_account_removes_related_records_and_transfers_group(self):
-        with Session(self.engine) as session, tempfile.TemporaryDirectory() as directory:
+    def test_delete_account_soft_deactivates_and_preserves_records(self):
+        with Session(self.engine) as session:
             owner = self.create_user("Delete_Owner", "owner@example.com")
             friend = self.create_user("Delete_Friend", "friend@example.com")
-            third = self.create_user("Delete_Third", "third@example.com")
-            session.add_all([owner, friend, third])
+            session.add_all([owner, friend])
             session.commit()
 
-            direct = Conversation(
+            conversation = Conversation(
                 conversation_type="direct",
                 members=[
                     ConversationMember(user_id=owner.id),
                     ConversationMember(user_id=friend.id),
                 ],
             )
-            group = Conversation(
-                conversation_type="group",
-                members=[
-                    ConversationMember(user_id=owner.id),
-                    ConversationMember(user_id=friend.id),
-                    ConversationMember(user_id=third.id),
-                ],
-                group_details=ConversationGroup(name="Team", created_by=owner.id),
-            )
-            orphan_group = Conversation(
-                conversation_type="group",
-                members=[ConversationMember(user_id=owner.id)],
-                group_details=ConversationGroup(
-                    name="Solo", created_by=owner.id
-                ),
-            )
-            session.add_all([direct, group, orphan_group])
+            session.add(conversation)
             session.flush()
-            direct_id = direct.id
-            group_id = group.id
-            orphan_group_id = orphan_group.id
-
-            direct_owner_message = Message(
-                conversation_id=direct.id,
+            message = Message(
+                conversation_id=conversation.id,
                 sender_id=owner.id,
-                content="Private thread",
+                content="Preserved message",
             )
-            direct_friend_message = Message(
-                conversation_id=direct.id,
-                sender_id=friend.id,
-                content="Also removed with the direct thread",
-            )
-            owner_group_message = Message(
-                conversation_id=group.id,
-                sender_id=owner.id,
-                content="Group message",
-            )
-            friend_group_message = Message(
-                conversation_id=group.id,
-                sender_id=friend.id,
-                content="Keep this group message",
-            )
-            session.add_all(
-                [
-                    direct_owner_message,
-                    direct_friend_message,
-                    owner_group_message,
-                    friend_group_message,
-                ]
-            )
-            session.flush()
-            session.add(
-                Attachment(
-                    message_id=owner_group_message.id,
-                    file_name="shared.txt",
-                    file_type="text/plain",
-                    file_size=4,
-                    storage_key="account-delete.txt",
-                )
-            )
-            session.add(
-                MessageReaction(
-                    message_id=friend_group_message.id,
-                    user_id=owner.id,
-                    emoji="👍",
-                )
-            )
+            session.add(message)
             session.commit()
+            conversation_id = conversation.id
 
-            stored_file = Path(directory) / "account-delete.txt"
-            stored_file.write_text("test", encoding="utf-8")
-            storage_keys = delete_user_account(session, owner, "StrongPass123")
-            self.assertEqual(storage_keys, ["account-delete.txt"])
-            with patch(
-                "backend.app.services.attachment_service.FILE_DIRECTORY",
-                Path(directory),
-            ):
-                remove_stored_files(storage_keys)
-            self.assertFalse(stored_file.exists())
-            self.assertIsNone(session.get(User, owner.id))
-            self.assertIsNone(session.get(Conversation, direct_id))
-            self.assertIsNone(session.get(Conversation, orphan_group_id))
-            self.assertEqual(
-                session.scalar(
-                    select(ConversationGroup.created_by).where(
-                        ConversationGroup.conversation_id == group_id
-                    )
-                ),
-                friend.id,
+            storage_keys = delete_user_account(
+                session, owner, "StrongPass123"
             )
-            remaining_messages = session.scalars(
-                select(Message).where(Message.conversation_id == group_id)
-            ).all()
-            self.assertEqual([message.content for message in remaining_messages], [
-                "Keep this group message",
-            ])
-            self.assertEqual(
-                session.scalars(
-                    select(ConversationMember.user_id).where(
-                        ConversationMember.conversation_id == group_id
-                    )
-                ).all(),
-                [friend.id, third.id],
-            )
-            self.assertEqual(
-                session.scalars(select(MessageReaction)).all(),
-                [],
-            )
+            self.assertEqual(storage_keys, [])
+            session.refresh(owner)
+            self.assertFalse(owner.is_active)
+            self.assertIsNotNone(owner.deactivated_at)
+            self.assertIsNotNone(session.get(Conversation, conversation_id))
+            self.assertIsNotNone(session.get(Message, message.id))
 
     def test_account_deletion_requires_the_current_users_password(self):
         with Session(self.engine) as session:
@@ -439,11 +350,16 @@ class AccountManagementTestCase(unittest.TestCase):
                 )
             )
             self.assertTrue(deleted.account_deleted)
-            self.assertIsNone(session.get(User, current_user_id))
+            deactivated = session.get(User, current_user_id)
+            self.assertIsNotNone(deactivated)
+            self.assertFalse(deactivated.is_active)
+            self.assertIsNotNone(deactivated.deactivated_at)
             self.assertIsNotNone(session.get(User, other_user_id))
 
         with Session(self.engine) as session:
-            self.assertIsNone(session.get(User, current_user_id))
+            deactivated = session.get(User, current_user_id)
+            self.assertIsNotNone(deactivated)
+            self.assertFalse(deactivated.is_active)
             self.assertIsNotNone(session.get(User, other_user_id))
 
 

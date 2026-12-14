@@ -76,6 +76,22 @@ export function mountAuth(root, notice, onAuthenticated, resetToken = null) {
               <p class="form-error auth-form-error" id="auth-error" role="alert"></p>
               <form id="auth-form" novalidate>
                 ${registering ? `
+                  <label for="auth-first-name">First name</label>
+                  <div class="auth-input-wrap">
+                    ${icon("user", "auth-field-symbol")}
+                    <input id="auth-first-name" name="first_name" autocomplete="given-name"
+                      minlength="1" maxlength="100" required placeholder="First name"
+                      aria-describedby="first-name-error">
+                  </div>
+                  <small class="field-error" id="first-name-error" aria-live="polite"></small>
+                  <label for="auth-last-name">Last name</label>
+                  <div class="auth-input-wrap">
+                    ${icon("user", "auth-field-symbol")}
+                    <input id="auth-last-name" name="last_name" autocomplete="family-name"
+                      minlength="1" maxlength="100" required placeholder="Last name"
+                      aria-describedby="last-name-error">
+                  </div>
+                  <small class="field-error" id="last-name-error" aria-live="polite"></small>
                   <label for="auth-username">Username</label>
                   <div class="auth-input-wrap">
                     ${icon("user", "auth-field-symbol")}
@@ -117,8 +133,8 @@ export function mountAuth(root, notice, onAuthenticated, resetToken = null) {
                   <small class="field-error" id="identifier-error" aria-live="polite"></small>
                 ` : ""}
                 ${registering || isLogin || resettingPassword ? passwordMarkup : ""}
-                ${resettingPassword ? `
-                  <label for="auth-confirm-password">Confirm new password</label>
+                ${resettingPassword || registering ? `
+                  <label for="auth-confirm-password">${resettingPassword ? "Confirm new password" : "Confirm password"}</label>
                   <div class="auth-input-wrap">
                     ${icon("lock", "auth-field-symbol")}
                     <input id="auth-confirm-password" name="confirm_password" type="password"
@@ -202,6 +218,12 @@ export function mountAuth(root, notice, onAuthenticated, resetToken = null) {
     });
 
     const fieldValidators = {
+      "auth-first-name": (input) => input.value.trim()
+        ? ""
+        : "Enter your first name.",
+      "auth-last-name": (input) => input.value.trim()
+        ? ""
+        : "Enter your last name.",
       "auth-username": (input) => {
         if (!input.value) {
           return "Enter a username.";
@@ -221,9 +243,7 @@ export function mountAuth(root, notice, onAuthenticated, resetToken = null) {
           return "Enter a password.";
         }
         if (isLogin) {
-          return new TextEncoder().encode(input.value).length <= 72
-            ? ""
-            : "Password is too long.";
+          return "";
         }
         if (input.value.length < 8) {
           return "Use at least 8 characters.";
@@ -231,16 +251,16 @@ export function mountAuth(root, notice, onAuthenticated, resetToken = null) {
         if (!/[A-Za-z]/.test(input.value) || !/[0-9]/.test(input.value)) {
           return "Include at least one letter and one number.";
         }
-        return new TextEncoder().encode(input.value).length <= 72
-          ? ""
-          : "Password is too long.";
+        return "";
       },
       "auth-identifier": (input) => input.value.trim()
         ? ""
         : "Enter your username or email.",
       "auth-confirm-password": (input) => {
         if (!input.value) {
-          return "Confirm your new password.";
+          return resettingPassword
+            ? "Confirm your new password."
+            : "Confirm your password.";
         }
         return input.value === root.querySelector("#auth-password").value
           ? ""
@@ -278,6 +298,41 @@ export function mountAuth(root, notice, onAuthenticated, resetToken = null) {
       input.addEventListener("blur", () => validateField(input, true));
     });
 
+    if (registering) {
+      let availabilityTimer = null;
+      const checkAvailability = () => {
+        clearTimeout(availabilityTimer);
+        availabilityTimer = setTimeout(async () => {
+          const username = root.querySelector("#auth-username");
+          const email = root.querySelector("#auth-email");
+          if (username && validateField(username, false) && username.value) {
+            try {
+              const result = await api(
+                `/api/v1/check-username/${encodeURIComponent(username.value)}`
+              );
+              root.querySelector("#username-error").textContent =
+                result.available ? "" : "That username is already in use.";
+            } catch {
+              // Keep submit-time validation as the fallback.
+            }
+          }
+          if (email && validateField(email, false) && email.value) {
+            try {
+              const result = await api(
+                `/api/v1/check-email/${encodeURIComponent(email.value.trim())}`
+              );
+              root.querySelector("#email-error").textContent =
+                result.available ? "" : "That email address is already registered.";
+            } catch {
+              // Keep submit-time validation as the fallback.
+            }
+          }
+        }, 350);
+      };
+      root.querySelector("#auth-username")?.addEventListener("input", checkAvailability);
+      root.querySelector("#auth-email")?.addEventListener("input", checkAvailability);
+    }
+
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const valid = inputs.map((input) => validateField(input, true))
@@ -302,9 +357,12 @@ export function mountAuth(root, notice, onAuthenticated, resetToken = null) {
           await api("/auth/register", {
             method: "POST",
             body: {
+              first_name: formData.get("first_name"),
+              last_name: formData.get("last_name"),
               username: formData.get("username"),
               email: formData.get("email"),
               password: formData.get("password"),
+              confirm_password: formData.get("confirm_password"),
             },
           });
           mode = "login";

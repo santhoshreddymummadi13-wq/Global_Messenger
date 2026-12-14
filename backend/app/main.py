@@ -52,7 +52,9 @@ app.add_middleware(
 )
 app.include_router(auth_router)
 app.include_router(users_router)
+app.include_router(availability_router)
 app.include_router(conversations_router)
+app.include_router(internal_delivery_router)
 logger = logging.getLogger(__name__)
 
 

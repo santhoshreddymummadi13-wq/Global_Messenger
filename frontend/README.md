@@ -23,7 +23,8 @@ The backend must be reachable at `http://127.0.0.1:8000` for local development. 
 
 ## Included
 
-- Account registration, login, logout, password recovery, and account deletion
+- Account registration, login, logout, password recovery, profile management,
+  username/email availability feedback, password changes, and soft account deactivation
   with the existing JWT APIs. Password recovery requires the backend SMTP and
   `FRONTEND_BASE_URL` settings described in the deployment guide.
 - Direct conversations, groups, member management, user search, and online status.

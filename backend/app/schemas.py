@@ -9,9 +9,22 @@ USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_]{3,20}$")
 
 
 class UserRegistration(BaseModel):
+    first_name: str | None = Field(default=None, max_length=100)
+    last_name: str | None = Field(default=None, max_length=100)
     username: str
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
+    confirm_password: str | None = Field(default=None, max_length=128)
+
+    @field_validator("first_name", "last_name")
+    @classmethod
+    def names_must_not_be_blank(cls, value: str) -> str:
+        if value is None:
+            return value
+        value = value.strip()
+        if not value:
+            raise ValueError("Name fields must not be blank")
+        return value
 
     @field_validator("username")
     @classmethod
@@ -30,15 +43,21 @@ class UserRegistration(BaseModel):
 
     @field_validator("password")
     @classmethod
-    def validate_bcrypt_password_length(cls, value: str) -> str:
-        if len(value.encode("utf-8")) > 72:
-            raise ValueError("Password must be no more than 72 UTF-8 bytes")
+    def validate_password(cls, value: str) -> str:
         if not any(
             character.isascii() and character.isalpha() for character in value
         ) or not any(
             character.isascii() and character.isdigit() for character in value
         ):
             raise ValueError("Password must contain at least one letter and one number")
+        return value
+
+    @field_validator("confirm_password")
+    @classmethod
+    def confirm_password_matches(cls, value: str, info) -> str:
+        password = info.data.get("password")
+        if password is not None and value != password:
+            raise ValueError("Passwords do not match")
         return value
 
 
@@ -58,8 +77,6 @@ class ResetPasswordRequest(BaseModel):
     @field_validator("new_password")
     @classmethod
     def validate_new_password(cls, value: str) -> str:
-        if len(value.encode("utf-8")) > 72:
-            raise ValueError("Password must be no more than 72 UTF-8 bytes")
         if not any(
             character.isascii() and character.isalpha() for character in value
         ) or not any(
@@ -71,13 +88,6 @@ class ResetPasswordRequest(BaseModel):
 
 class DeleteAccountRequest(BaseModel):
     password: str = Field(min_length=1, max_length=128)
-
-    @field_validator("password")
-    @classmethod
-    def validate_bcrypt_password_length(cls, value: str) -> str:
-        if len(value.encode("utf-8")) > 72:
-            raise ValueError("Password must be no more than 72 UTF-8 bytes")
-        return value
 
 
 class MessageResponseModel(BaseModel):
@@ -93,22 +103,73 @@ class LoginRequest(BaseModel):
     identifier: str = Field(min_length=1, max_length=254)
     password: str = Field(min_length=1, max_length=128)
 
-    @field_validator("password")
-    @classmethod
-    def validate_bcrypt_password_length(cls, value: str) -> str:
-        if len(value.encode("utf-8")) > 72:
-            raise ValueError("Password must be no more than 72 UTF-8 bytes")
-        return value
-
 
 class UserResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    first_name: str | None = None
+    last_name: str | None = None
     username: str
     email: EmailStr
+    is_admin: bool = False
     is_active: bool
+    deactivated_at: datetime | None = None
     created_at: datetime
+
+
+class AvailabilityResponse(BaseModel):
+    available: bool
+
+
+class UpdateUserRequest(BaseModel):
+    first_name: str | None = Field(default=None, min_length=1, max_length=100)
+    last_name: str | None = Field(default=None, min_length=1, max_length=100)
+    username: str | None = Field(default=None, min_length=3, max_length=20)
+    email: EmailStr | None = None
+
+    @field_validator("first_name", "last_name")
+    @classmethod
+    def names_must_not_be_blank(cls, value: str | None) -> str | None:
+        if value is not None:
+            value = value.strip()
+            if not value:
+                raise ValueError("Name fields must not be blank")
+        return value
+
+    @field_validator("username")
+    @classmethod
+    def validate_username(cls, value: str | None) -> str | None:
+        if value is not None and not USERNAME_PATTERN.fullmatch(value):
+            raise ValueError(
+                "Username must be 3-20 characters and contain only letters, "
+                "numbers, and underscores"
+            )
+        return value
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+    confirm_password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def validate_new_password(cls, value: str) -> str:
+        if not any(
+            character.isascii() and character.isalpha() for character in value
+        ) or not any(
+            character.isascii() and character.isdigit() for character in value
+        ):
+            raise ValueError("Password must contain at least one letter and one number")
+        return value
+
+    @field_validator("confirm_password")
+    @classmethod
+    def confirm_password_matches(cls, value: str, info) -> str:
+        if value != info.data.get("new_password"):
+            raise ValueError("Passwords do not match")
+        return value
 
 
 class UserSearchResponse(BaseModel):

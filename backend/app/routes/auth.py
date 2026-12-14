@@ -1,7 +1,11 @@
 from logging import getLogger
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, status
+import time
+from collections import defaultdict
+from threading import Lock
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
@@ -9,6 +13,7 @@ from ..database import get_db
 from ..models import User
 from ..schemas import (
     AccountDeletionResponse,
+    ChangePasswordRequest,
     DeleteAccountRequest,
     ForgotPasswordRequest,
     LoginRequest,
@@ -21,7 +26,9 @@ from ..schemas import (
 from ..services.account_service import (
     InvalidAccountPasswordError,
     InvalidPasswordResetTokenError,
-    delete_user_account,
+    change_password,
+    deactivate_user_account,
+    invalidate_user_sessions,
     request_password_reset,
     reset_password,
     revoke_password_reset,
@@ -48,6 +55,34 @@ from ..websocket_manager import connection_manager
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
 logger = getLogger(__name__)
+_rate_windows: dict[str, list[float]] = defaultdict(list)
+_rate_lock = Lock()
+
+
+def auth_rate_limit(request: Request, limit: int, window_seconds: int) -> None:
+    now = time.monotonic()
+    key = f"{request.client.host if request.client else 'unknown'}:{request.url.path}"
+    with _rate_lock:
+        timestamps = [
+            timestamp
+            for timestamp in _rate_windows[key]
+            if now - timestamp < window_seconds
+        ]
+        if len(timestamps) >= limit:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many requests. Please try again later.",
+            )
+        timestamps.append(now)
+        _rate_windows[key] = timestamps
+
+
+def login_rate_limit(request: Request) -> None:
+    auth_rate_limit(request, limit=10, window_seconds=60)
+
+
+def forgot_password_rate_limit(request: Request) -> None:
+    auth_rate_limit(request, limit=5, window_seconds=60)
 
 
 @router.post(
@@ -82,6 +117,7 @@ def register(
 def login(
     data: LoginRequest,
     db: Session = Depends(get_db),
+    _: None = Depends(login_rate_limit),
 ) -> TokenResponse:
     try:
         user = authenticate_user(db, data)
@@ -97,13 +133,14 @@ def login(
             detail="This account is inactive",
         ) from exc
 
-    return TokenResponse(access_token=create_access_token(user.id))
+    return TokenResponse(access_token=create_access_token(user.id, user.token_version))
 
 
 @router.post("/forgot-password", response_model=MessageResponseModel)
 def forgot_password(
     data: ForgotPasswordRequest,
     db: Session = Depends(get_db),
+    _: None = Depends(forgot_password_rate_limit),
 ) -> MessageResponseModel:
     try:
         email_settings = get_email_settings()
@@ -171,8 +208,8 @@ async def delete_current_account(
     current_user: User = Depends(get_current_user),
 ) -> AccountDeletionResponse:
     try:
-        storage_keys = await run_in_threadpool(
-            delete_user_account,
+        await run_in_threadpool(
+            deactivate_user_account,
             db,
             current_user,
             data.password,
@@ -184,20 +221,42 @@ async def delete_current_account(
         ) from exc
 
     await connection_manager.disconnect_user_everywhere(current_user.id)
-    cleanup_warning = None
+    return AccountDeletionResponse(
+        cleanup_warning="Your account has been deactivated."
+    )
+
+
+@router.post("/change-password", response_model=MessageResponseModel)
+def change_current_password(
+    data: ChangePasswordRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> MessageResponseModel:
     try:
-        await run_in_threadpool(remove_stored_files, storage_keys)
-    except AttachmentCleanupError as exc:
-        logger.error(
-            "Account %s was deleted, but %s attachment file(s) need cleanup.",
-            current_user.id,
-            exc.failed_count,
+        change_password(
+            db,
+            current_user,
+            data.current_password,
+            data.new_password,
         )
-        cleanup_warning = (
-            "Your account was deleted, but some uploaded files could not be removed. "
-            "Please contact support."
-        )
-    return AccountDeletionResponse(cleanup_warning=cleanup_warning)
+    except InvalidAccountPasswordError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="The current password is incorrect.",
+        ) from exc
+    return MessageResponseModel(
+        message="Your password has been changed. Sign in again."
+    )
+
+
+@router.post("/logout", response_model=MessageResponseModel)
+async def logout(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> MessageResponseModel:
+    invalidate_user_sessions(db, current_user)
+    await connection_manager.disconnect_user_everywhere(current_user.id)
+    return MessageResponseModel(message="Signed out.")
 
 
 @router.get("/me", response_model=UserResponse)

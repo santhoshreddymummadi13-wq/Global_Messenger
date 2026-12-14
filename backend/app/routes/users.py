@@ -4,12 +4,138 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..models import User
-from ..schemas import OnlineStatusResponse, UserSearchResponse
-from ..services.auth_service import get_current_user
-from ..services.user_service import search_users as find_users
+from ..schemas import (
+    AvailabilityResponse,
+    OnlineStatusResponse,
+    UpdateUserRequest,
+    UserResponse,
+    UserSearchResponse,
+)
+from ..services.auth_service import (
+    get_admin_user,
+    get_current_user,
+    email_available,
+    username_available,
+)
+from ..services.user_service import (
+    UserProfileConflictError,
+    deactivate_user,
+    get_user,
+    list_users,
+    search_users as find_users,
+    update_user,
+)
 from ..websocket_manager import connection_manager
 
 router = APIRouter(prefix="/users", tags=["users"])
+availability_router = APIRouter(prefix="/api/v1", tags=["availability"])
+
+
+@availability_router.get("/check-username/{username}", response_model=AvailabilityResponse)
+def check_username(
+    username: str,
+    db: Session = Depends(get_db),
+) -> AvailabilityResponse:
+    try:
+        return AvailabilityResponse(
+            available=username_available(db, username)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@availability_router.get("/check-email/{email}", response_model=AvailabilityResponse)
+def check_email(
+    email: str,
+    db: Session = Depends(get_db),
+) -> AvailabilityResponse:
+    try:
+        return AvailabilityResponse(
+            available=email_available(db, email)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/me", response_model=UserResponse)
+def own_profile(
+    current_user: User = Depends(get_current_user),
+) -> User:
+    return current_user
+
+
+@router.patch("/me", response_model=UserResponse)
+def update_own_profile(
+    data: UpdateUserRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> User:
+    try:
+        return update_user(db, current_user, data)
+    except UserProfileConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="That username or email address is already in use.",
+        ) from exc
+
+
+@router.get("/{user_id}", response_model=UserResponse)
+def get_registered_user(
+    user_id: int = Path(gt=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> User:
+    if current_user.id != user_id and not current_user.is_admin:
+        raise HTTPException(status_code=403, detail="Not permitted to access this user")
+    user = get_user(db, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    return user
+
+
+@router.get("", response_model=list[UserResponse])
+def get_users(
+    db: Session = Depends(get_db),
+    admin: User = Depends(get_admin_user),
+) -> list[User]:
+    return list_users(db)
+
+
+@router.patch("/{user_id}", response_model=UserResponse)
+def update_registered_user(
+    user_id: int,
+    data: UpdateUserRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> User:
+    if current_user.id != user_id and not current_user.is_admin:
+        raise HTTPException(status_code=403, detail="Not permitted to update this user")
+    user = get_user(db, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    try:
+        return update_user(db, user, data)
+    except UserProfileConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="That username or email address is already in use.",
+        ) from exc
+
+
+@router.post("/{user_id}/deactivate", response_model=UserResponse)
+async def deactivate_registered_user(
+    user_id: int = Path(gt=0),
+    db: Session = Depends(get_db),
+    admin: User = Depends(get_admin_user),
+) -> User:
+    user = get_user(db, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user.id == admin.id:
+        raise HTTPException(status_code=400, detail="Use the account settings to deactivate yourself")
+    result = deactivate_user(db, user)
+    await connection_manager.disconnect_user_everywhere(result.id)
+    return result
 
 
 @router.get("/search", response_model=list[UserSearchResponse])

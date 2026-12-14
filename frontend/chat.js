@@ -1199,6 +1199,35 @@ export function mountChat(root, currentUser, onLogout, onAccountDeleted = onLogo
           <span><strong>${escapeHtml(currentUser.username)}</strong>
             <small>${escapeHtml(currentUser.email)}</small></span>
         </div>
+        <form id="account-profile-form" class="dialog-form">
+          <label for="account-first-name">First name</label>
+          <input id="account-first-name" name="first_name" maxlength="100"
+            value="${escapeHtml(currentUser.first_name || "")}">
+          <label for="account-last-name">Last name</label>
+          <input id="account-last-name" name="last_name" maxlength="100"
+            value="${escapeHtml(currentUser.last_name || "")}">
+          <label for="account-username">Username</label>
+          <input id="account-username" name="username" minlength="3" maxlength="20"
+            value="${escapeHtml(currentUser.username)}">
+          <label for="account-email">Email address</label>
+          <input id="account-email" name="email" type="email" maxlength="254"
+            value="${escapeHtml(currentUser.email)}">
+          <p class="form-error" id="account-profile-error" role="alert"></p>
+          <button class="button button-soft" type="submit">Save profile</button>
+        </form>
+        <form id="change-password-form" class="dialog-form">
+          <label for="account-current-password">Current password</label>
+          <input id="account-current-password" name="current_password" type="password"
+            autocomplete="current-password" required>
+          <label for="account-new-password">New password</label>
+          <input id="account-new-password" name="new_password" type="password"
+            autocomplete="new-password" minlength="8" maxlength="128" required>
+          <label for="account-confirm-password">Confirm new password</label>
+          <input id="account-confirm-password" name="confirm_password" type="password"
+            autocomplete="new-password" minlength="8" maxlength="128" required>
+          <p class="form-error" id="change-password-error" role="alert"></p>
+          <button class="button button-soft" type="submit">Change password</button>
+        </form>
         <button class="button button-soft account-action" id="sign-out-button"
           type="button">Sign out</button>
         <button class="button account-delete-link" id="begin-delete-account"
@@ -1209,11 +1238,73 @@ export function mountChat(root, currentUser, onLogout, onAccountDeleted = onLogo
       "click",
       () => accountDialog.close(),
     );
-    accountDialog.querySelector("#sign-out-button").addEventListener("click", () => {
-      socket?.close();
-      accountDialog.close();
-      onLogout();
-    });
+    accountDialog.querySelector("#account-profile-form").addEventListener(
+      "submit",
+      async (event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const error = accountDialog.querySelector("#account-profile-error");
+        const formData = new FormData(form);
+        error.textContent = "";
+        try {
+          const updated = await api("/users/me", {
+            method: "PATCH",
+            body: {
+              first_name: formData.get("first_name"),
+              last_name: formData.get("last_name"),
+              username: formData.get("username"),
+              email: formData.get("email"),
+            },
+          });
+          currentUser = updated;
+          showToast("Profile updated.");
+        } catch (requestError) {
+          error.textContent = requestError.message || "Profile update failed.";
+        }
+      },
+    );
+    accountDialog.querySelector("#change-password-form").addEventListener(
+      "submit",
+      async (event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const formData = new FormData(form);
+        const error = accountDialog.querySelector("#change-password-error");
+        error.textContent = "";
+        if (formData.get("new_password") !== formData.get("confirm_password")) {
+          error.textContent = "Passwords do not match.";
+          return;
+        }
+        try {
+          await api("/auth/change-password", {
+            method: "POST",
+            body: {
+              current_password: formData.get("current_password"),
+              new_password: formData.get("new_password"),
+              confirm_password: formData.get("confirm_password"),
+            },
+          });
+          socket?.close();
+          accountDialog.close();
+          onLogout();
+        } catch (requestError) {
+          error.textContent = requestError.message || "Password change failed.";
+        }
+      },
+    );
+    accountDialog.querySelector("#sign-out-button").addEventListener(
+      "click",
+      async () => {
+        try {
+          await api("/auth/logout", { method: "POST" });
+        } catch {
+          // Local logout still clears the token when the API is unavailable.
+        }
+        socket?.close();
+        accountDialog.close();
+        onLogout();
+      },
+    );
     accountDialog.querySelector("#begin-delete-account").addEventListener(
       "click",
       showDeleteAccountConfirmation,
@@ -1224,14 +1315,13 @@ export function mountChat(root, currentUser, onLogout, onAccountDeleted = onLogo
     accountDialog.innerHTML = `
       <form class="dialog-form delete-account-form" id="delete-account-form">
         <div class="dialog-heading">
-          <div><p class="eyebrow">PERMANENT ACTION</p><h2>Delete your account?</h2></div>
+          <div><p class="eyebrow">ACCOUNT ACTION</p><h2>Deactivate your account?</h2></div>
           <button class="icon-button" type="button" data-close-account
             aria-label="Close account settings">${icon("close")}</button>
         </div>
         <p class="delete-warning">
-          This cannot be undone. Your account, direct conversations, messages you sent,
-          and associated uploads will be deleted. In group chats, your messages are
-          removed and ownership transfers to a remaining member.
+          Your account will be deactivated and you will be signed out. Existing
+          conversations and message history will remain intact.
         </p>
         <label for="delete-account-password">Confirm your password</label>
         <input id="delete-account-password" name="password" type="password"
@@ -1239,14 +1329,14 @@ export function mountChat(root, currentUser, onLogout, onAccountDeleted = onLogo
         <p class="form-error" id="delete-account-error" role="alert"></p>
         <label class="delete-confirmation">
           <input id="delete-account-confirm" type="checkbox" required>
-          I understand this account deletion is permanent.
+          I understand this account will be deactivated.
         </label>
         <div class="dialog-actions">
           <button class="button button-soft" type="button" data-close-account>
             Cancel
           </button>
           <button class="button account-delete-button" type="submit">
-            Delete account permanently
+            Deactivate account
           </button>
         </div>
       </form>`;
