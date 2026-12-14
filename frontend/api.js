@@ -1,6 +1,15 @@
 import { API_BASE_URL, CONFIGURATION_ERROR } from "./config.js";
 
 const TOKEN_KEY = "global_messenger_access_token";
+const REFRESH_EXEMPT_PATHS = new Set([
+  "/auth/login",
+  "/auth/register",
+  "/auth/refresh",
+  "/auth/forgot-password",
+  "/auth/reset-password",
+]);
+
+let refreshPromise = null;
 
 export class ApiError extends Error {
   constructor(message, status) {
@@ -22,6 +31,41 @@ export function clearToken() {
   localStorage.removeItem(TOKEN_KEY);
 }
 
+export async function refreshAccessToken() {
+  if (CONFIGURATION_ERROR) {
+    return null;
+  }
+  if (refreshPromise) {
+    return refreshPromise;
+  }
+
+  refreshPromise = (async () => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
+        method: "POST",
+        credentials: "include",
+      });
+      if (!response.ok) {
+        clearToken();
+        return null;
+      }
+      const data = await response.json();
+      if (!data?.access_token) {
+        clearToken();
+        return null;
+      }
+      saveToken(data.access_token);
+      return data.access_token;
+    } catch {
+      return null;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+
+  return refreshPromise;
+}
+
 function getErrorMessage(payload, status) {
   if (typeof payload?.detail === "string") {
     return payload.detail;
@@ -36,13 +80,14 @@ async function request(path, options = {}) {
   if (CONFIGURATION_ERROR) {
     throw new Error(CONFIGURATION_ERROR);
   }
-  const headers = new Headers(options.headers || {});
+  const { _retried = false, responseType, ...fetchOptions } = options;
+  const headers = new Headers(fetchOptions.headers || {});
   const token = getToken();
   if (token) {
     headers.set("Authorization", `Bearer ${token}`);
   }
 
-  let body = options.body;
+  let body = fetchOptions.body;
   if (body !== undefined && !(body instanceof FormData)) {
     headers.set("Content-Type", "application/json");
     body = JSON.stringify(body);
@@ -51,7 +96,8 @@ async function request(path, options = {}) {
   let response;
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
-      ...options,
+      ...fetchOptions,
+      credentials: "include",
       headers,
       body,
     });
@@ -60,6 +106,17 @@ async function request(path, options = {}) {
   }
 
   if (!response.ok) {
+    if (
+      response.status === 401 &&
+      !_retried &&
+      !REFRESH_EXEMPT_PATHS.has(path)
+    ) {
+      const refreshedToken = await refreshAccessToken();
+      if (refreshedToken) {
+        return request(path, { ...options, _retried: true });
+      }
+    }
+
     let payload = null;
     try {
       payload = await response.json();
@@ -68,16 +125,15 @@ async function request(path, options = {}) {
     }
     if (
       response.status === 401 &&
-      token &&
-      path !== "/auth/login" &&
-      path !== "/auth/register"
+      !REFRESH_EXEMPT_PATHS.has(path)
     ) {
+      clearToken();
       window.dispatchEvent(new Event("gm:unauthorized"));
     }
     throw new ApiError(getErrorMessage(payload, response.status), response.status);
   }
 
-  if (options.responseType === "blob") {
+  if (responseType === "blob") {
     return {
       blob: await response.blob(),
       contentDisposition: response.headers.get("Content-Disposition") || "",
@@ -92,4 +148,3 @@ async function request(path, options = {}) {
 export function api(path, options = {}) {
   return request(path, options);
 }
-

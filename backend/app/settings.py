@@ -6,6 +6,8 @@ DEFAULT_FRONTEND_ORIGINS = (
     "http://127.0.0.1:5500,http://localhost:5500"
 )
 DEFAULT_REDIS_KEY_PREFIX = "global_messenger:ratelimit"
+DEFAULT_REFRESH_COOKIE_NAME = "gm_refresh_token"
+DEFAULT_REFRESH_COOKIE_PATH = "/auth"
 
 
 @dataclass(frozen=True)
@@ -46,11 +48,20 @@ _RATE_LIMIT_DEFAULTS: dict[str, tuple[str, int, str, int]] = {
         "RATE_LIMIT_MESSAGE_SEND_WINDOW_SECONDS",
         60,
     ),
+    "refresh": (
+        "RATE_LIMIT_REFRESH_MAX_REQUESTS",
+        20,
+        "RATE_LIMIT_REFRESH_WINDOW_SECONDS",
+        60,
+    ),
 }
 
 
 def read_boolean_setting(name: str, default: bool) -> bool:
-    value = os.getenv(name, str(default)).strip().lower()
+    raw_value = os.getenv(name)
+    if raw_value is None or not raw_value.strip():
+        return default
+    value = raw_value.strip().lower()
     if value in {"1", "true", "yes"}:
         return True
     if value in {"0", "false", "no"}:
@@ -131,3 +142,39 @@ def get_rate_limit_rule(scope: str) -> RateLimitRule:
         max_requests=read_positive_int_setting(max_env, default_max),
         window_seconds=read_positive_int_setting(window_env, default_window),
     )
+
+
+def get_access_token_expire_minutes() -> int:
+    return read_positive_int_setting("ACCESS_TOKEN_EXPIRE_MINUTES", 15)
+
+
+def get_refresh_token_expire_days() -> int:
+    return read_positive_int_setting("REFRESH_TOKEN_EXPIRE_DAYS", 7)
+
+
+def get_refresh_cookie_name() -> str:
+    value = os.getenv("REFRESH_COOKIE_NAME", DEFAULT_REFRESH_COOKIE_NAME).strip()
+    return value or DEFAULT_REFRESH_COOKIE_NAME
+
+
+def get_refresh_cookie_path() -> str:
+    value = os.getenv("REFRESH_COOKIE_PATH", DEFAULT_REFRESH_COOKIE_PATH).strip()
+    return value or DEFAULT_REFRESH_COOKIE_PATH
+
+
+def is_refresh_cookie_secure() -> bool:
+    app_env = os.getenv("APP_ENV", "development").strip().lower()
+    raw = os.getenv("REFRESH_COOKIE_SECURE")
+    if raw is None or not raw.strip():
+        return app_env == "production"
+    return read_boolean_setting("REFRESH_COOKIE_SECURE", default=app_env == "production")
+
+
+def get_refresh_cookie_samesite() -> str:
+    app_env = os.getenv("APP_ENV", "development").strip().lower()
+    default = "none" if app_env == "production" else "lax"
+    raw = os.getenv("REFRESH_COOKIE_SAMESITE")
+    value = raw.strip().lower() if raw and raw.strip() else default
+    if value not in {"lax", "strict", "none"}:
+        raise RuntimeError("REFRESH_COOKIE_SAMESITE must be lax, strict, or none")
+    return value

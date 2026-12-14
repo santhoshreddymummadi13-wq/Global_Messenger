@@ -45,7 +45,7 @@ Set `DATABASE_URL` to the Neon connection URL for `global_messenger_db` (include
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-Use separate generated values for `JWT_SECRET_KEY`, `RABBITMQ_DEFAULT_PASS`, and `INTERNAL_DELIVERY_TOKEN`. The template defaults to `DATABASE_AUTO_CREATE=false` to avoid automatic schema changes to the existing database. Apply `backend/migrations/0001_password_reset_tokens.sql`, `backend/migrations/0002_message_delivery_outbox.sql`, and `backend/migrations/0003_user_management.sql` before starting the queue-enabled Compose stack. Apply migrations yourself with a PostgreSQL client; Compose does not run migrations. Use a direct, unpooled Neon connection for that separate migration step; keep the existing application connection URL in `DATABASE_URL`.
+Use separate generated values for `JWT_SECRET_KEY`, `RABBITMQ_DEFAULT_PASS`, and `INTERNAL_DELIVERY_TOKEN`. The template defaults to `DATABASE_AUTO_CREATE=false` to avoid automatic schema changes to the existing database. Apply `backend/migrations/0001_password_reset_tokens.sql`, `backend/migrations/0002_message_delivery_outbox.sql`, `backend/migrations/0003_user_management.sql`, and `backend/migrations/0004_refresh_token_sessions.sql` before starting the full stack. Apply migrations yourself with a PostgreSQL client; Compose does not run migrations. Use a direct, unpooled Neon connection for that separate migration step; keep the existing application connection URL in `DATABASE_URL`.
 
 2. Validate, build, and start the containers:
 
@@ -181,6 +181,10 @@ The existing Render blueprint is not automatically provisioned with RabbitMQ, a 
 | `DATABASE_URL` | Hosted PostgreSQL URL for `global_messenger_db`; stored only in Render |
 | `DATABASE_AUTO_CREATE` | `false` |
 | `JWT_SECRET_KEY` | Generated secret of at least 32 UTF-8 bytes |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | Access token TTL in minutes (`15` recommended) |
+| `REFRESH_TOKEN_EXPIRE_DAYS` | Refresh token session TTL in days (`7` recommended) |
+| `REFRESH_COOKIE_SECURE` | `true` in production HTTPS deployments |
+| `REFRESH_COOKIE_SAMESITE` | `none` when frontend (Cloudflare Pages) and API (Render) are on different domains |
 | `FRONTEND_ORIGINS` | Comma-separated HTTPS frontend origins |
 | `ATTACHMENTS_DIRECTORY` | `/var/data/received_files` |
 | `FRONTEND_BASE_URL` | Public HTTPS URL of the frontend; used to build reset links |

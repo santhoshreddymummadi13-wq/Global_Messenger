@@ -19,7 +19,11 @@ from ..models import (
     User,
 )
 from .attachment_service import AttachmentCleanupError
-from .auth_service import hash_password, verify_password
+from .auth_service import (
+    hash_password,
+    revoke_all_user_sessions,
+    verify_password,
+)
 
 PASSWORD_RESET_LIFETIME = timedelta(minutes=30)
 
@@ -104,6 +108,12 @@ def reset_password(db: Session, token: str, new_password: str) -> None:
         user.hashed_password = hash_password(new_password)
         user.token_version += 1
         reset_record.used_at = now
+        revoke_all_user_sessions(
+            db,
+            user.id,
+            reason="password_reset",
+            now=now,
+        )
         db.commit()
         committed = True
     finally:
@@ -121,6 +131,7 @@ def change_password(
         raise InvalidAccountPasswordError
     user.hashed_password = hash_password(new_password)
     user.token_version += 1
+    revoke_all_user_sessions(db, user.id, reason="password_changed")
     db.execute(
         delete(PasswordResetToken).where(
             PasswordResetToken.user_id == user.id
@@ -129,8 +140,14 @@ def change_password(
     db.commit()
 
 
-def invalidate_user_sessions(db: Session, user: User) -> None:
+def invalidate_user_sessions(
+    db: Session,
+    user: User,
+    *,
+    reason: str = "logout_all",
+) -> None:
     user.token_version += 1
+    revoke_all_user_sessions(db, user.id, reason=reason)
     db.execute(
         delete(PasswordResetToken).where(
             PasswordResetToken.user_id == user.id
@@ -146,9 +163,16 @@ def deactivate_user_account(
 ) -> None:
     if not verify_password(password, user.hashed_password):
         raise InvalidAccountPasswordError
+    now = datetime.now(timezone.utc)
     user.is_active = False
-    user.deactivated_at = datetime.now(timezone.utc)
+    user.deactivated_at = now
     user.token_version += 1
+    revoke_all_user_sessions(
+        db,
+        user.id,
+        reason="account_deactivated",
+        now=now,
+    )
     db.execute(
         delete(PasswordResetToken).where(
             PasswordResetToken.user_id == user.id

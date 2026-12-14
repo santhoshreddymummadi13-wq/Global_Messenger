@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from ..models import User
 from ..schemas import UpdateUserRequest
+from .auth_service import revoke_all_user_sessions
 
 
 def search_users(
@@ -82,9 +83,16 @@ def update_user(
 
 
 def deactivate_user(db: Session, user: User) -> User:
+    now = datetime.now(timezone.utc)
     user.is_active = False
-    user.deactivated_at = datetime.now(timezone.utc)
+    user.deactivated_at = now
     user.token_version += 1
+    revoke_all_user_sessions(
+        db,
+        user.id,
+        reason="admin_deactivated",
+        now=now,
+    )
     db.commit()
     db.refresh(user)
     return user

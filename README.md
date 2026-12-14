@@ -33,10 +33,10 @@ Browser (HTML/CSS/JS via Nginx)
 
 ## Complete Project Workflow
 
-1. **Authentication & User Management**:
-   - Users register (`POST /auth/register`), sign in (`POST /auth/login`), change/reset passwords, update profiles, and deactivate accounts.
+1. **Authentication, Refresh Token Rotation & User Management**:
+   - Users register (`POST /auth/register`), sign in (`POST /auth/login`), refresh tokens (`POST /auth/refresh`), manage active sessions (`GET /auth/sessions`, `DELETE /auth/sessions/{session_id}`), sign out of one or all devices (`POST /auth/logout`, `POST /auth/logout-all`), change/reset passwords, update profiles, and deactivate accounts.
    - Passwords are hashed with Argon2 (existing bcrypt hashes are accepted and upgraded automatically on login).
-   - Every login issues a JWT carrying a `token_version` (`tv`); logging out, resetting/changing passwords, or deactivating an account increments `token_version` and invalidates old tokens immediately.
+   - Access tokens are short-lived (`ACCESS_TOKEN_EXPIRE_MINUTES=15`) and bound to a session (`sid`) and `token_version` (`tv`). Refresh tokens (`REFRESH_TOKEN_EXPIRE_DAYS=7`) are stored hashed (SHA-256) in PostgreSQL, rotated atomically on every `/auth/refresh` call, and delivered via `HttpOnly` cookies (never stored in browser `localStorage`). Reusing a rotated refresh token revokes the entire session family.
 2. **Redis Rate Limiting**:
    - Requests to sensitive endpoints pass through a FastAPI dependency backed by Redis.
    - A Lua script atomically increments the request counter and sets/verifies its expiration window (`INCR` + `EXPIRE` + `TTL`), preventing race conditions under concurrent traffic.
@@ -59,6 +59,7 @@ All limits are configured through environment variables:
 | Password reset | `POST /auth/forgot-password`, `POST /auth/reset-password` | Client IP | 5 / 60s | `RATE_LIMIT_PASSWORD_RESET_MAX_REQUESTS`, `RATE_LIMIT_PASSWORD_RESET_WINDOW_SECONDS` |
 | User search | `GET /users/search` | User ID | 30 / 60s | `RATE_LIMIT_USER_SEARCH_MAX_REQUESTS`, `RATE_LIMIT_USER_SEARCH_WINDOW_SECONDS` |
 | Message sending | `POST /conversations/{id}/messages`, `POST /conversations/{id}/messages/attachments`, WebSocket messages | User ID | 60 / 60s | `RATE_LIMIT_MESSAGE_SEND_MAX_REQUESTS`, `RATE_LIMIT_MESSAGE_SEND_WINDOW_SECONDS` |
+| Token refresh | `POST /auth/refresh` | Client IP | 20 / 60s | `RATE_LIMIT_REFRESH_MAX_REQUESTS`, `RATE_LIMIT_REFRESH_WINDOW_SECONDS` |
 
 Additional Redis/rate-limit variables:
 - `REDIS_URL` (e.g. `redis://redis:6379/0` in Docker Compose, `redis://localhost:6379/0` locally)
@@ -138,6 +139,7 @@ Apply additive SQL migrations in order when updating an existing PostgreSQL data
 1. `backend/migrations/0001_password_reset_tokens.sql`
 2. `backend/migrations/0002_message_delivery_outbox.sql`
 3. `backend/migrations/0003_user_management.sql`
+4. `backend/migrations/0004_refresh_token_sessions.sql`
 
 These migrations are additive and do not drop or overwrite existing tables or data.
 
@@ -145,7 +147,11 @@ These migrations are additive and do not drop or overwrite existing tables or da
 
 - `POST /auth/register`
 - `POST /auth/login`
+- `POST /auth/refresh`
 - `POST /auth/logout`
+- `POST /auth/logout-all`
+- `GET /auth/sessions`
+- `DELETE /auth/sessions/{session_id}`
 - `POST /auth/change-password`
 - `POST /auth/forgot-password`
 - `POST /auth/reset-password`

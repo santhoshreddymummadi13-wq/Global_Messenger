@@ -1230,6 +1230,8 @@ export function mountChat(root, currentUser, onLogout, onAccountDeleted = onLogo
         </form>
         <button class="button button-soft account-action" id="sign-out-button"
           type="button">Sign out</button>
+        <button class="button button-soft account-action" id="sign-out-all-button"
+          type="button">Sign out all devices</button>
         <button class="button account-delete-link" id="begin-delete-account"
           type="button">Delete account</button>
       </div>`;
@@ -1297,6 +1299,19 @@ export function mountChat(root, currentUser, onLogout, onAccountDeleted = onLogo
       async () => {
         try {
           await api("/auth/logout", { method: "POST" });
+        } catch {
+          // Local logout still clears the token when the API is unavailable.
+        }
+        socket?.close();
+        accountDialog.close();
+        onLogout();
+      },
+    );
+    accountDialog.querySelector("#sign-out-all-button").addEventListener(
+      "click",
+      async () => {
+        try {
+          await api("/auth/logout-all", { method: "POST" });
         } catch {
           // Local logout still clears the token when the API is unavailable.
         }

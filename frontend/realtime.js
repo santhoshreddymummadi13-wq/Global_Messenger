@@ -1,4 +1,4 @@
-import { getToken } from "./api.js";
+import { getToken, refreshAccessToken } from "./api.js";
 import { WS_BASE_URL } from "./config.js";
 
 export class ConversationSocket {
@@ -10,6 +10,7 @@ export class ConversationSocket {
     this.authenticated = false;
     this.retryCount = 0;
     this.retryTimer = null;
+    this.refreshAttempted = false;
   }
 
   connect() {
@@ -42,6 +43,7 @@ export class ConversationSocket {
       if (payload.type === "connected") {
         this.authenticated = true;
         this.retryCount = 0;
+        this.refreshAttempted = false;
         this.handlers.onConnected?.();
       }
       this.handlers.onEvent?.(payload);
@@ -54,6 +56,21 @@ export class ConversationSocket {
       this.authenticated = false;
       this.handlers.onDisconnected?.(event);
       if (event.code === 1008) {
+        if (event.reason === "Invalid or expired token" && !this.refreshAttempted) {
+          this.refreshAttempted = true;
+          refreshAccessToken().then((newToken) => {
+            if (this.disposed) {
+              return;
+            }
+            if (newToken) {
+              this.connect();
+            } else {
+              this.disposed = true;
+              window.dispatchEvent(new Event("gm:unauthorized"));
+            }
+          });
+          return;
+        }
         this.disposed = true;
         if (event.reason === "Invalid or expired token") {
           window.dispatchEvent(new Event("gm:unauthorized"));
