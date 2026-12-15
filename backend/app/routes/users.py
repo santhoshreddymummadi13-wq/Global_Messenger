@@ -17,6 +17,7 @@ from ..services.auth_service import (
     email_available,
     username_available,
 )
+from ..services.pubsub_service import pubsub_manager
 from ..services.rate_limit_service import enforce_user_rate_limit
 from ..services.user_service import (
     UserProfileConflictError,
@@ -136,6 +137,7 @@ async def deactivate_registered_user(
         raise HTTPException(status_code=400, detail="Use the account settings to deactivate yourself")
     result = deactivate_user(db, user)
     await connection_manager.disconnect_user_everywhere(result.id)
+    await pubsub_manager.publish_control_disconnect(user_id=result.id)
     return result
 
 
@@ -178,5 +180,5 @@ async def user_online_status(
     return OnlineStatusResponse(
         user_id=user.id,
         username=user.username,
-        is_online=connection_manager.is_user_online(user.id),
+        is_online=await pubsub_manager.is_user_online(user.id),
     )

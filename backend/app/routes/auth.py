@@ -59,6 +59,7 @@ from ..services.email_service import (
     get_email_settings,
     send_password_reset_email,
 )
+from ..services.pubsub_service import pubsub_manager
 from ..services.rate_limit_service import enforce_ip_rate_limit, get_client_ip
 from ..settings import (
     get_refresh_cookie_name,
@@ -331,6 +332,7 @@ async def delete_current_account(
     if response is not None:
         _clear_refresh_cookie(response)
     await connection_manager.disconnect_user_everywhere(current_user.id)
+    await pubsub_manager.publish_control_disconnect(user_id=current_user.id)
     return AccountDeletionResponse(
         cleanup_warning="Your account has been deactivated."
     )
@@ -395,6 +397,7 @@ async def logout_all_sessions(
     invalidate_user_sessions(db, auth.user, reason="logout_all")
     _clear_refresh_cookie(response)
     await connection_manager.disconnect_user_everywhere(auth.user.id)
+    await pubsub_manager.publish_control_disconnect(user_id=auth.user.id)
     return MessageResponseModel(message="Signed out from all devices.")
 
 

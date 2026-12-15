@@ -74,6 +74,16 @@ from ..services.message_service import (
     set_message_reaction,
     send_message,
 )
+from ..services.pubsub_service import (
+    build_message_created_event,
+    build_message_deleted_event,
+    build_message_updated_event,
+    build_presence_event,
+    build_reactions_updated_event,
+    build_receipt_event,
+    build_typing_event,
+    pubsub_manager,
+)
 from ..services.rate_limit_service import enforce_user_rate_limit
 from ..settings import get_frontend_origins, is_message_delivery_enabled
 from ..websocket_manager import connection_manager
@@ -361,7 +371,43 @@ async def remove_member_from_group(
             detail="User is not a member of this group",
         ) from exc
 
-    await connection_manager.disconnect_user(conversation_id, user_id)
+    disconnected_items = await connection_manager.disconnect_user(
+        conversation_id,
+        user_id,
+        notify_local=not pubsub_manager.is_subscribed,
+    )
+    for item in disconnected_items:
+        is_now_offline = await pubsub_manager.unregister_presence_connection(
+            item.user_id,
+            item.connection_id,
+            local_is_now_offline=item.is_now_offline,
+        )
+        if pubsub_manager.is_subscribed:
+            if item.typing_stopped:
+                await pubsub_manager.broadcast_conversation_event(
+                    conversation_id,
+                    build_typing_event(
+                        conversation_id,
+                        item.user_id,
+                        item.username,
+                        is_typing=False,
+                    ),
+                    exclude_user_id=item.user_id,
+                )
+            if is_now_offline:
+                await pubsub_manager.broadcast_conversation_event(
+                    conversation_id,
+                    build_presence_event(
+                        conversation_id,
+                        item.user_id,
+                        item.username,
+                        is_online=False,
+                    ),
+                )
+    await pubsub_manager.publish_control_disconnect(
+        user_id=user_id,
+        conversation_id=conversation_id,
+    )
     return result
 
 
@@ -370,7 +416,7 @@ async def remove_member_from_group(
     response_model=MessageResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def create_message(
+async def create_message(
     data: SendMessageRequest,
     conversation_id: int = Path(gt=0),
     db: Session = Depends(get_db),
@@ -378,7 +424,13 @@ def create_message(
     _: None = Depends(message_send_rate_limit),
 ) -> MessageResponse:
     try:
-        return send_message(db, conversation_id, current_user, data)
+        message = await run_in_threadpool(
+            send_message,
+            db,
+            conversation_id,
+            current_user,
+            data,
+        )
     except ConversationNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -394,6 +446,13 @@ def create_message(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Reply-to message not found in this conversation",
         ) from exc
+
+    if not is_message_delivery_enabled():
+        await pubsub_manager.broadcast_conversation_event(
+            conversation_id,
+            build_message_created_event(message.model_dump(mode="json")),
+        )
+    return message
 
 
 @router.post(
@@ -425,12 +484,9 @@ async def upload_attachment_message(
             caption,
         )
         if not is_message_delivery_enabled():
-            await connection_manager.broadcast(
+            await pubsub_manager.broadcast_conversation_event(
                 conversation_id,
-                {
-                    "type": "message.created",
-                    "message": message.model_dump(mode="json"),
-                },
+                build_message_created_event(message.model_dump(mode="json")),
             )
         return message
     except ConversationNotFoundError as exc:
@@ -506,7 +562,7 @@ def download_attachment(
     "/{conversation_id}/messages/{message_id}",
     response_model=MessageResponse,
 )
-def update_message(
+async def update_message(
     data: EditMessageRequest,
     conversation_id: int = Path(gt=0),
     message_id: int = Path(gt=0),
@@ -514,7 +570,8 @@ def update_message(
     current_user: User = Depends(get_current_user),
 ) -> MessageResponse:
     try:
-        return edit_message(
+        message = await run_in_threadpool(
+            edit_message,
             db,
             conversation_id,
             message_id,
@@ -542,19 +599,26 @@ def update_message(
             detail="You can edit only your own messages",
         ) from exc
 
+    await pubsub_manager.broadcast_conversation_event(
+        conversation_id,
+        build_message_updated_event(message.model_dump(mode="json")),
+    )
+    return message
+
 
 @router.delete(
     "/{conversation_id}/messages/{message_id}",
     response_model=MessageResponse,
 )
-def remove_message(
+async def remove_message(
     conversation_id: int = Path(gt=0),
     message_id: int = Path(gt=0),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> MessageResponse:
     try:
-        return delete_message(
+        message = await run_in_threadpool(
+            delete_message,
             db,
             conversation_id,
             message_id,
@@ -580,6 +644,12 @@ def remove_message(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You can delete only your own messages",
         ) from exc
+
+    await pubsub_manager.broadcast_conversation_event(
+        conversation_id,
+        build_message_deleted_event(message.model_dump(mode="json")),
+    )
+    return message
 
 
 @router.get(
@@ -680,16 +750,17 @@ async def acknowledge_message_delivery(
         ) from exc
 
     if delivered_at is not None:
-        await connection_manager.send_to_user(
+        await pubsub_manager.broadcast_conversation_event(
             conversation_id,
-            sender_id,
-            {
-                "type": "message.delivered",
-                "conversation_id": conversation_id,
-                "message_id": message_id,
-                "user_id": current_user.id,
-                "delivered_at": delivered_at.isoformat(),
-            },
+            build_receipt_event(
+                "message.delivered",
+                conversation_id,
+                message_id,
+                sender_id,
+                current_user.id,
+                delivered_at,
+            ),
+            target_user_ids=[sender_id],
         )
     return MessageDeliveredResponse(
         message_id=message_id,
@@ -730,16 +801,17 @@ async def acknowledge_message_read(
         ) from exc
 
     if read_at is not None:
-        await connection_manager.send_to_user(
+        await pubsub_manager.broadcast_conversation_event(
             conversation_id,
-            sender_id,
-            {
-                "type": "message.read",
-                "conversation_id": conversation_id,
-                "message_id": message_id,
-                "user_id": current_user.id,
-                "read_at": read_at.isoformat(),
-            },
+            build_receipt_event(
+                "message.read",
+                conversation_id,
+                message_id,
+                sender_id,
+                current_user.id,
+                read_at,
+            ),
+            target_user_ids=[sender_id],
         )
     return MessageReadResponse(message_id=message_id, is_read=read_at is not None)
 
@@ -802,12 +874,19 @@ async def conversation_websocket(
         await websocket.close(code=1008, reason="Conversation membership required")
         return
 
-    connection_manager.connect(
+    local_first_connection = connection_manager.connect(
         conversation_id,
         websocket,
         user_id,
         username,
     )
+    connection_id = connection_manager.connection_id_for(conversation_id, websocket)
+    if connection_id is not None:
+        await pubsub_manager.register_presence_connection(
+            user_id,
+            connection_id,
+            local_first_connection=local_first_connection,
+        )
     await connection_manager.send_to(
         conversation_id,
         websocket,
@@ -817,15 +896,15 @@ async def conversation_websocket(
             "user_id": user_id,
         },
     )
-    await connection_manager.broadcast(
+    await pubsub_manager.broadcast_conversation_event(
         conversation_id,
-        {
-            "type": "presence.changed",
-            "user_id": user_id,
-            "username": username,
-            "is_online": True,
-        },
-        exclude=websocket,
+        build_presence_event(
+            conversation_id,
+            user_id,
+            username,
+            is_online=True,
+        ),
+        exclude_connection_id=connection_id,
     )
 
     try:
@@ -862,14 +941,14 @@ async def conversation_websocket(
                         )
                         event_name = "typing.stopped"
                     if changed:
-                        await connection_manager.broadcast(
+                        await pubsub_manager.broadcast_conversation_event(
                             conversation_id,
-                            {
-                                "type": event_name,
-                                "conversation_id": conversation_id,
-                                "user_id": user_id,
-                                "username": username,
-                            },
+                            build_typing_event(
+                                conversation_id,
+                                user_id,
+                                username,
+                                is_typing=(event_type == "typing.start"),
+                            ),
                             exclude_user_id=user_id,
                         )
                     continue
@@ -941,21 +1020,17 @@ async def conversation_websocket(
                         continue
 
                     if timestamp is not None:
-                        timestamp_field = (
-                            "delivered_at"
-                            if receipt_event == "message.delivered"
-                            else "read_at"
-                        )
-                        await connection_manager.send_to_user(
+                        await pubsub_manager.broadcast_conversation_event(
                             conversation_id,
-                            sender_id,
-                            {
-                                "type": receipt_event,
-                                "conversation_id": conversation_id,
-                                "message_id": action.message_id,
-                                "user_id": user_id,
-                                timestamp_field: timestamp.isoformat(),
-                            },
+                            build_receipt_event(
+                                receipt_event,
+                                conversation_id,
+                                action.message_id,
+                                sender_id,
+                                user_id,
+                                timestamp,
+                            ),
+                            target_user_ids=[sender_id],
                         )
                     await connection_manager.send_to(
                         conversation_id,
@@ -1049,52 +1124,63 @@ async def conversation_websocket(
                 )
                 continue
 
-            event = {
-                "type": "message.created",
-                "message": message.model_dump(mode="json"),
-            }
+            event = build_message_created_event(message.model_dump(mode="json"))
+            await connection_manager.send_to(
+                conversation_id,
+                websocket,
+                event,
+            )
             if is_message_delivery_enabled():
-                await connection_manager.send_to_user(
-                    conversation_id,
-                    user_id,
-                    event,
-                )
+                if pubsub_manager.is_subscribed:
+                    await pubsub_manager.broadcast_conversation_event(
+                        conversation_id,
+                        event,
+                        exclude_connection_id=connection_id,
+                        target_user_ids=[user_id],
+                    )
+                else:
+                    await connection_manager.send_to_user(
+                        conversation_id,
+                        user_id,
+                        event,
+                        exclude_connection_id=connection_id,
+                    )
             else:
-                await connection_manager.broadcast(
+                await pubsub_manager.broadcast_conversation_event(
                     conversation_id,
                     event,
-                    exclude=websocket,
-                )
-                await connection_manager.send_to(
-                    conversation_id,
-                    websocket,
-                    event,
+                    exclude_connection_id=connection_id,
                 )
     except WebSocketDisconnect:
         pass
     finally:
         disconnected = connection_manager.disconnect(conversation_id, websocket)
         if disconnected is not None:
+            is_now_offline = await pubsub_manager.unregister_presence_connection(
+                disconnected.user_id,
+                disconnected.connection_id,
+                local_is_now_offline=disconnected.is_now_offline,
+            )
             if disconnected.typing_stopped:
-                await connection_manager.broadcast(
+                await pubsub_manager.broadcast_conversation_event(
                     conversation_id,
-                    {
-                        "type": "typing.stopped",
-                        "conversation_id": conversation_id,
-                        "user_id": disconnected.user_id,
-                        "username": disconnected.username,
-                    },
+                    build_typing_event(
+                        conversation_id,
+                        disconnected.user_id,
+                        disconnected.username,
+                        is_typing=False,
+                    ),
                     exclude_user_id=disconnected.user_id,
                 )
-            if disconnected.is_now_offline:
-                await connection_manager.broadcast(
+            if is_now_offline:
+                await pubsub_manager.broadcast_conversation_event(
                     conversation_id,
-                    {
-                        "type": "presence.changed",
-                        "user_id": disconnected.user_id,
-                        "username": disconnected.username,
-                        "is_online": False,
-                    },
+                    build_presence_event(
+                        conversation_id,
+                        disconnected.user_id,
+                        disconnected.username,
+                        is_online=False,
+                    ),
                 )
 
 
@@ -1102,7 +1188,7 @@ async def conversation_websocket(
     "/{conversation_id}/messages/{message_id}/reactions",
     response_model=MessageReactionsResponse,
 )
-def set_reaction(
+async def set_reaction(
     data: MessageReactionRequest,
     conversation_id: int = Path(gt=0),
     message_id: int = Path(gt=0),
@@ -1110,7 +1196,8 @@ def set_reaction(
     current_user: User = Depends(get_current_user),
 ) -> MessageReactionsResponse:
     try:
-        return set_message_reaction(
+        result = await run_in_threadpool(
+            set_message_reaction,
             db,
             conversation_id,
             message_id,
@@ -1133,19 +1220,33 @@ def set_reaction(
             detail="Message not found in this conversation",
         ) from exc
 
+    await pubsub_manager.broadcast_conversation_event(
+        conversation_id,
+        build_reactions_updated_event(
+            conversation_id,
+            message_id,
+            current_user.id,
+            data.emoji,
+            "set",
+            [item.model_dump(mode="json") for item in result.reactions],
+        ),
+    )
+    return result
+
 
 @router.delete(
     "/{conversation_id}/messages/{message_id}/reactions",
     response_model=MessageReactionsResponse,
 )
-def delete_reaction(
+async def delete_reaction(
     conversation_id: int = Path(gt=0),
     message_id: int = Path(gt=0),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> MessageReactionsResponse:
     try:
-        return remove_message_reaction(
+        result = await run_in_threadpool(
+            remove_message_reaction,
             db,
             conversation_id,
             message_id,
@@ -1171,3 +1272,16 @@ def delete_reaction(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="You have no reaction on this message",
         ) from exc
+
+    await pubsub_manager.broadcast_conversation_event(
+        conversation_id,
+        build_reactions_updated_event(
+            conversation_id,
+            message_id,
+            current_user.id,
+            None,
+            "removed",
+            [item.model_dump(mode="json") for item in result.reactions],
+        ),
+    )
+    return result

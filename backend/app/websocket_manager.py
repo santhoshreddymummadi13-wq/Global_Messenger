@@ -1,6 +1,8 @@
 import asyncio
+from collections.abc import Awaitable, Callable
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from uuid import uuid4
 
 from fastapi import WebSocket, WebSocketDisconnect
 
@@ -13,12 +15,14 @@ class Connection:
     user_id: int
     username: str
     send_lock: asyncio.Lock
+    connection_id: str = field(default_factory=lambda: uuid4().hex)
 
 
 @dataclass(frozen=True)
 class DisconnectInfo:
     user_id: int
     username: str
+    connection_id: str
     is_now_offline: bool
     typing_stopped: bool
 
@@ -29,6 +33,15 @@ class ConversationConnectionManager:
         self._user_connections: dict[int, set[WebSocket]] = {}
         self._typing: dict[tuple[int, int], str] = {}
         self._typing_tasks: dict[tuple[int, int], asyncio.Task[None]] = {}
+        self._on_typing_expired: (
+            Callable[[int, int, str], Awaitable[None]] | None
+        ) = None
+
+    def set_typing_expired_handler(
+        self,
+        handler: Callable[[int, int, str], Awaitable[None]] | None,
+    ) -> None:
+        self._on_typing_expired = handler
 
     def connect(
         self,
@@ -45,6 +58,17 @@ class ConversationConnectionManager:
         )
         self._user_connections.setdefault(user_id, set()).add(websocket)
         return first_connection
+
+    def connection_id_for(
+        self,
+        conversation_id: int,
+        websocket: WebSocket,
+    ) -> str | None:
+        connection = self._connections.get(conversation_id, {}).get(websocket)
+        return connection.connection_id if connection is not None else None
+
+    def has_conversation_connections(self, conversation_id: int) -> bool:
+        return bool(self._connections.get(conversation_id))
 
     def is_user_online(self, user_id: int) -> bool:
         return bool(self._user_connections.get(user_id))
@@ -92,6 +116,7 @@ class ConversationConnectionManager:
         return DisconnectInfo(
             user_id=connection.user_id,
             username=connection.username,
+            connection_id=connection.connection_id,
             is_now_offline=not self.is_user_online(connection.user_id),
             typing_stopped=typing_stopped,
         )
@@ -127,6 +152,8 @@ class ConversationConnectionManager:
         self,
         conversation_id: int,
         user_id: int,
+        *,
+        notify_local: bool = True,
     ) -> list[DisconnectInfo]:
         connections = self._connections.get(conversation_id, {})
         targets = [
@@ -139,16 +166,30 @@ class ConversationConnectionManager:
             result = self.disconnect(conversation_id, websocket)
             if result is not None:
                 results.append(result)
-                await self._notify_disconnect(conversation_id, result)
+                if notify_local:
+                    await self._notify_disconnect(conversation_id, result)
             try:
                 await websocket.close(code=1008, reason="Conversation membership removed")
             except (OSError, RuntimeError, WebSocketDisconnect):
                 logger.debug("A removed conversation member was already disconnected")
         return results
 
-    async def disconnect_user_everywhere(self, user_id: int) -> None:
+    async def disconnect_user_everywhere(
+        self,
+        user_id: int,
+        *,
+        notify_local: bool = True,
+    ) -> list[tuple[int, DisconnectInfo]]:
+        disconnected_items: list[tuple[int, DisconnectInfo]] = []
         for conversation_id in tuple(self._connections):
-            await self.disconnect_user(conversation_id, user_id)
+            results = await self.disconnect_user(
+                conversation_id,
+                user_id,
+                notify_local=notify_local,
+            )
+            for item in results:
+                disconnected_items.append((conversation_id, item))
+        return disconnected_items
 
     async def send_to(
         self,
@@ -176,12 +217,15 @@ class ConversationConnectionManager:
         conversation_id: int,
         user_id: int,
         event: dict[str, object],
+        *,
+        exclude_connection_id: str | None = None,
     ) -> int:
         connections = self._connections.get(conversation_id, {})
         recipients = tuple(
             (websocket, connection)
             for websocket, connection in connections.items()
             if connection.user_id == user_id
+            and connection.connection_id != exclude_connection_id
         )
         sent_count = 0
         for websocket, connection in recipients:
@@ -203,13 +247,18 @@ class ConversationConnectionManager:
         *,
         exclude: WebSocket | None = None,
         exclude_user_id: int | None = None,
+        exclude_connection_id: str | None = None,
     ) -> set[int]:
         connections = self._connections.get(conversation_id, {})
         recipients = tuple(connections.items())
         delivered_user_ids: set[int] = set()
 
         for websocket, connection in recipients:
-            if websocket is exclude or connection.user_id == exclude_user_id:
+            if (
+                websocket is exclude
+                or connection.user_id == exclude_user_id
+                or connection.connection_id == exclude_connection_id
+            ):
                 continue
             async with connection.send_lock:
                 try:
@@ -257,6 +306,9 @@ class ConversationConnectionManager:
         username = self._typing.pop(key, None)
         self._typing_tasks.pop(key, None)
         if username is not None:
+            if self._on_typing_expired is not None:
+                await self._on_typing_expired(conversation_id, user_id, username)
+                return
             await self.broadcast(
                 conversation_id,
                 {

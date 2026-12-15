@@ -230,7 +230,7 @@ single-use tokens; only token hashes are stored in PostgreSQL.
 
 ## Scaling boundary
 
-Do not increase `numInstances` or start multiple Uvicorn workers yet. `connection_manager` stores active sockets, presence, and typing state in memory, and local attachment files are not shared across instances. For horizontal scale, add Redis/pub-sub for cross-instance WebSocket coordination and object storage for attachments, then test reconnects and receipt delivery across instances.
+WebSocket events (`message.created`, `message.updated`, `message.deleted`, `message.reactions.updated`, typing indicators, presence, and delivery/read receipts) are coordinated across backend instances via Redis Pub/Sub (`REDIS_URL` and `REDIS_PUBSUB_ENABLED=true`). However, local attachment files (`ATTACHMENTS_DIRECTORY`) are still stored on the instance filesystem rather than shared object storage. Keep a single attachment disk / single API instance on Render unless attachments are moved to shared object storage (for example S3-compatible storage).
 
 ## Official platform references
 

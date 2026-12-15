@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from ..database import SessionLocal
 from ..models import ConversationMember, Message
+from ..services.pubsub_service import _iso_timestamp, pubsub_manager
 from ..websocket_manager import connection_manager
 
 router = APIRouter(prefix="/internal", tags=["internal"])
@@ -87,6 +88,25 @@ async def deliver_message_to_active_sessions(
         )
 
     member_ids = await run_in_threadpool(_active_member_ids, delivery)
+    if not member_ids:
+        return MessageDeliveryResult(sessions_notified=0)
+
+    message_payload = delivery.event.get("message") or {}
+    event_payload = {
+        **delivery.event,
+        "conversation_id": delivery.conversation_id,
+        "message_id": delivery.message_id,
+        "sender_id": message_payload.get("sender_id"),
+        "timestamp": _iso_timestamp(message_payload.get("created_at")),
+    }
+    if pubsub_manager.is_subscribed:
+        await pubsub_manager.broadcast_conversation_event(
+            delivery.conversation_id,
+            event_payload,
+            target_user_ids=sorted(member_ids),
+        )
+        return MessageDeliveryResult(sessions_notified=len(member_ids))
+
     sessions_notified = 0
     for user_id in sorted(member_ids):
         sessions_notified += await connection_manager.send_to_user(

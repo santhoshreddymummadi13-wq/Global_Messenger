@@ -16,6 +16,7 @@ from .routes.users import (
     availability_router,
     router as users_router,
 )
+from .services.pubsub_service import pubsub_manager
 from .services.rate_limit_service import (
     check_redis_health,
     close_redis_client,
@@ -33,9 +34,11 @@ DATABASE_AUTO_CREATE = read_boolean_setting(
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     if DATABASE_AUTO_CREATE:
         Base.metadata.create_all(bind=engine)
+    await pubsub_manager.start()
     try:
         yield
     finally:
+        await pubsub_manager.stop()
         close_redis_client()
 
 

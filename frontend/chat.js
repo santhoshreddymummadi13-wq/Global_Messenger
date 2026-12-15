@@ -511,6 +511,24 @@ export function mountChat(root, currentUser, onLogout, onAccountDeleted = onLogo
         }
         break;
       }
+      case "message.reactions.updated": {
+        const target = messages.find((message) => message.id === event.message_id);
+        if (target && Array.isArray(event.reactions)) {
+          if (event.sender_id === currentUser.id) {
+            target.reactions = event.reactions;
+          } else {
+            const mineByEmoji = new Map(
+              (target.reactions || []).map((item) => [item.emoji, Boolean(item.reacted_by_me)]),
+            );
+            target.reactions = event.reactions.map((item) => ({
+              ...item,
+              reacted_by_me: Boolean(mineByEmoji.get(item.emoji)),
+            }));
+          }
+          renderMessages(false);
+        }
+        break;
+      }
       case "message.delivered":
       case "message.read": {
         const state = receiptState(event.message_id);

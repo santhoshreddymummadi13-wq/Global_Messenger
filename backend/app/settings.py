@@ -6,6 +6,7 @@ DEFAULT_FRONTEND_ORIGINS = (
     "http://127.0.0.1:5500,http://localhost:5500"
 )
 DEFAULT_REDIS_KEY_PREFIX = "global_messenger:ratelimit"
+DEFAULT_REDIS_PUBSUB_CHANNEL_PREFIX = "global_messenger:pubsub"
 DEFAULT_REFRESH_COOKIE_NAME = "gm_refresh_token"
 DEFAULT_REFRESH_COOKIE_PATH = "/auth"
 
@@ -130,6 +131,22 @@ def is_rate_limit_fail_open() -> bool:
 
 def get_rate_limit_redis_timeout() -> float:
     return read_positive_float_setting("RATE_LIMIT_REDIS_TIMEOUT_SECONDS", 1.0)
+
+
+def is_redis_pubsub_enabled() -> bool:
+    return read_boolean_setting("REDIS_PUBSUB_ENABLED", default=True)
+
+
+def get_redis_pubsub_channel_prefix() -> str:
+    value = os.getenv(
+        "REDIS_PUBSUB_CHANNEL_PREFIX",
+        DEFAULT_REDIS_PUBSUB_CHANNEL_PREFIX,
+    ).strip()
+    return value or DEFAULT_REDIS_PUBSUB_CHANNEL_PREFIX
+
+
+def get_redis_pubsub_reconnect_max_seconds() -> float:
+    return read_positive_float_setting("REDIS_PUBSUB_RECONNECT_MAX_SECONDS", 15.0)
 
 
 def get_rate_limit_rule(scope: str) -> RateLimitRule:

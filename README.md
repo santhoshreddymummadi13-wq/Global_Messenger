@@ -25,8 +25,8 @@ Browser (HTML/CSS/JS via Nginx)
 
 - **Frontend (`frontend`)**: Static HTML/CSS/JS app served by Nginx inside Docker (or Cloudflare Pages in production). Uses JWT bearer authentication and WebSockets.
 - **FastAPI Backend (`backend`)**: Handles authentication, user management, conversations, file attachments, WebSocket sessions, and `/internal/message-delivery`.
-- **PostgreSQL (Neon)**: Primary source of truth for users, password reset tokens, conversations, messages, reactions, receipts, attachments metadata, and `message_outbox_events`.
-- **Redis (`redis`)**: Stores shared, atomic API rate-limiting counters (via a Lua script) with automatic TTL expiration.
+- **PostgreSQL (Neon)**: Primary source of truth for users, password reset tokens, sessions/refresh tokens, conversations, messages, reactions, receipts, attachments metadata, and `message_outbox_events`.
+- **Redis (`redis`)**: Stores shared, atomic API rate-limiting counters (via a Lua script), cross-instance online presence sets, and asynchronous Redis Pub/Sub channels (`global_messenger:pubsub:conversation:*` and `global_messenger:pubsub:control`) for multi-instance WebSocket delivery.
 - **RabbitMQ (`rabbitmq`)**: Durable message broker for Celery background tasks, with dead-letter routing (`message_delivery.dead`).
 - **Outbox Publisher (`outbox-publisher`)**: Polls pending `message_outbox_events` in PostgreSQL and publishes Celery tasks to RabbitMQ with exponential backoff.
 - **Celery Worker (`celery-worker`)**: Processes `deliver_message_event` tasks using RabbitMQ as its broker (`CELERY_BROKER_URL`) and notifies active WebSocket sessions via the backend internal endpoint.
@@ -46,7 +46,11 @@ Browser (HTML/CSS/JS via Nginx)
    - When `MESSAGE_DELIVERY_ENABLED=true`, sending a text message or attachment writes the `Message`, `MessageReceipt` rows, and a `MessageOutboxEvent` row inside a **single PostgreSQL transaction**.
    - `outbox-publisher` reads unpublished outbox rows (keeping per-conversation order) and dispatches `backend.app.tasks.message_tasks.deliver_message_event` to RabbitMQ.
    - `celery-worker` executes the task with late acknowledgements (`task_acks_late=True`), retries temporary errors with exponential backoff, and routes permanent failures to `message_delivery.dead`.
-   - The worker calls `POST /internal/message-delivery` with `X-Internal-Token`; FastAPI pushes the `message.created` event to connected recipient WebSockets. Offline recipients receive the message when they load conversation history.
+   - The worker calls `POST /internal/message-delivery` with `X-Internal-Token`; FastAPI fans out the `message.created` event via Redis Pub/Sub (or local connections if Pub/Sub is disabled) to connected recipient WebSockets. Offline recipients receive the message when they load conversation history.
+4. **Multi-Instance Real-Time Fan-Out (Redis Pub/Sub)**:
+   - Each FastAPI instance runs an async Redis Pub/Sub subscriber (`pubsub_manager` in `backend/app/services/pubsub_service.py`) managed by the FastAPI lifespan.
+   - Message creation, edit, delete, emoji reactions, typing indicators, online/offline presence, and delivery/read receipts publish JSON events to `global_messenger:pubsub:conversation:{conversation_id}` (and membership/session disconnects publish to `global_messenger:pubsub:control`).
+   - Each instance validates conversation membership before forwarding received events only to its locally connected WebSockets (skipping `exclude_connection_id` so originating sockets never receive duplicate events), and falls back safely to local delivery if Redis is unavailable.
 
 ## Redis Rate Limiting Configuration
 
