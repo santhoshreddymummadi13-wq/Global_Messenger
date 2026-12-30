@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from email.message import EmailMessage
 import os
 import smtplib
 import ssl
+from dataclasses import dataclass
+from email.message import EmailMessage
 from urllib.parse import urlsplit
 
 
@@ -101,6 +101,7 @@ def send_password_reset_email(
     )
 
     try:
+        client: smtplib.SMTP
         if settings.use_ssl:
             client = smtplib.SMTP_SSL(
                 settings.host,

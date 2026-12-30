@@ -1,6 +1,6 @@
 import unittest
 
-from sqlalchemy import create_engine, event, select
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -8,9 +8,9 @@ from backend.app.database import Base
 from backend.app.models import User
 from backend.app.schemas import UpdateUserRequest, UserRegistration
 from backend.app.services.auth_service import (
+    LoginRequest,
     authenticate_user,
     hash_password,
-    LoginRequest,
     register_user,
     username_available,
 )

@@ -1,11 +1,11 @@
+from __future__ import annotations
+
 import asyncio
-from datetime import datetime, timedelta, timezone
 import os
-from pathlib import Path
-import tempfile
 import unittest
-from urllib.parse import parse_qs, urlsplit
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi import HTTPException
 from sqlalchemy import create_engine, event, select
@@ -14,17 +14,18 @@ from sqlalchemy.pool import StaticPool
 
 from backend.app.database import Base
 from backend.app.models import (
-    Attachment,
     Conversation,
-    ConversationGroup,
     ConversationMember,
     Message,
-    MessageReaction,
     PasswordResetToken,
     User,
 )
+from backend.app.routes.auth import (
+    complete_password_reset,
+    delete_current_account,
+    forgot_password,
+)
 from backend.app.routes.auth import router as auth_router
-from backend.app.routes.auth import complete_password_reset, delete_current_account, forgot_password
 from backend.app.schemas import (
     DeleteAccountRequest,
     ForgotPasswordRequest,
@@ -38,16 +39,15 @@ from backend.app.services.account_service import (
     request_password_reset,
     reset_password,
 )
-from backend.app.services.attachment_service import remove_stored_files
-from backend.app.services.email_service import EmailDeliveryError
 from backend.app.services.auth_service import (
     DuplicateEmailError,
     DuplicateUsernameError,
+    get_current_user,
     hash_password,
     register_user,
-    get_current_user,
     verify_password,
 )
+from backend.app.services.email_service import EmailDeliveryError
 
 
 def create_test_engine():
@@ -187,18 +187,21 @@ class AccountManagementTestCase(unittest.TestCase):
             session.commit()
 
         captured = {}
-        with patch.dict(
-            os.environ,
-            {
-                "FRONTEND_BASE_URL": "https://chat.example",
-                "SMTP_HOST": "smtp.example",
-                "SMTP_FROM_EMAIL": "no-reply@example.com",
-                "SMTP_PORT": "587",
-                "SMTP_USE_SSL": "false",
-            },
-        ), patch(
-            "backend.app.routes.auth.send_password_reset_email",
-            side_effect=lambda _settings, _recipient, url: captured.update(url=url),
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "FRONTEND_BASE_URL": "https://chat.example",
+                    "SMTP_HOST": "smtp.example",
+                    "SMTP_FROM_EMAIL": "no-reply@example.com",
+                    "SMTP_PORT": "587",
+                    "SMTP_USE_SSL": "false",
+                },
+            ),
+            patch(
+                "backend.app.routes.auth.send_password_reset_email",
+                side_effect=lambda _settings, _recipient, url: captured.update(url=url),
+            ),
         ):
             with Session(self.engine) as session:
                 forgot = forgot_password(
@@ -220,7 +223,9 @@ class AccountManagementTestCase(unittest.TestCase):
                 self.assertEqual(reset.message, "Your password has been reset.")
 
         with Session(self.engine) as session:
-            user = session.scalar(select(User).where(User.email == "api-reset@example.com"))
+            user = session.scalar(
+                select(User).where(User.email == "api-reset@example.com")
+            )
             self.assertTrue(verify_password("ApiNewPass123", user.hashed_password))
 
     def test_forgot_password_requires_email_configuration(self):
@@ -238,17 +243,21 @@ class AccountManagementTestCase(unittest.TestCase):
             user = self.create_user("Mail_Failure", "mail-failure@example.com")
             session.add(user)
             session.commit()
-            with patch.dict(
-                os.environ,
-                {
-                    "FRONTEND_BASE_URL": "https://chat.example",
-                    "SMTP_HOST": "smtp.example",
-                    "SMTP_FROM_EMAIL": "no-reply@example.com",
-                },
-            ), patch(
-                "backend.app.routes.auth.send_password_reset_email",
-                side_effect=EmailDeliveryError(),
-            ), self.assertLogs("backend.app.routes.auth", level="ERROR"):
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "FRONTEND_BASE_URL": "https://chat.example",
+                        "SMTP_HOST": "smtp.example",
+                        "SMTP_FROM_EMAIL": "no-reply@example.com",
+                    },
+                ),
+                patch(
+                    "backend.app.routes.auth.send_password_reset_email",
+                    side_effect=EmailDeliveryError(),
+                ),
+                self.assertLogs("backend.app.routes.auth", level="ERROR"),
+            ):
                 response = forgot_password(
                     ForgotPasswordRequest(email=user.email),
                     session,
@@ -285,9 +294,7 @@ class AccountManagementTestCase(unittest.TestCase):
             session.commit()
             conversation_id = conversation.id
 
-            storage_keys = delete_user_account(
-                session, owner, "StrongPass123"
-            )
+            storage_keys = delete_user_account(session, owner, "StrongPass123")
             self.assertEqual(storage_keys, [])
             session.refresh(owner)
             self.assertFalse(owner.is_active)
@@ -312,7 +319,8 @@ class AccountManagementTestCase(unittest.TestCase):
 
     def test_delete_account_api_requires_auth_and_only_deletes_the_current_user(self):
         delete_route = next(
-            route for route in auth_router.routes
+            route
+            for route in auth_router.routes
             if getattr(route, "path", None) == "/auth/account"
         )
         self.assertIn(

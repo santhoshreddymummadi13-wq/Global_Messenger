@@ -1,10 +1,8 @@
-from dataclasses import dataclass
 import os
+from dataclasses import dataclass
+from typing import Literal, cast
 
-
-DEFAULT_FRONTEND_ORIGINS = (
-    "http://127.0.0.1:5500,http://localhost:5500"
-)
+DEFAULT_FRONTEND_ORIGINS = "http://127.0.0.1:5500,http://localhost:5500"
 DEFAULT_REDIS_KEY_PREFIX = "global_messenger:ratelimit"
 DEFAULT_REDIS_PUBSUB_CHANNEL_PREFIX = "global_messenger:pubsub"
 DEFAULT_REFRESH_COOKIE_NAME = "gm_refresh_token"
@@ -184,14 +182,16 @@ def is_refresh_cookie_secure() -> bool:
     raw = os.getenv("REFRESH_COOKIE_SECURE")
     if raw is None or not raw.strip():
         return app_env == "production"
-    return read_boolean_setting("REFRESH_COOKIE_SECURE", default=app_env == "production")
+    return read_boolean_setting(
+        "REFRESH_COOKIE_SECURE", default=app_env == "production"
+    )
 
 
-def get_refresh_cookie_samesite() -> str:
+def get_refresh_cookie_samesite() -> Literal["lax", "strict", "none"]:
     app_env = os.getenv("APP_ENV", "development").strip().lower()
     default = "none" if app_env == "production" else "lax"
     raw = os.getenv("REFRESH_COOKIE_SAMESITE")
     value = raw.strip().lower() if raw and raw.strip() else default
     if value not in {"lax", "strict", "none"}:
         raise RuntimeError("REFRESH_COOKIE_SAMESITE must be lax, strict, or none")
-    return value
+    return cast(Literal["lax", "strict", "none"], value)

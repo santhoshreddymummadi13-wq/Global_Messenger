@@ -1,6 +1,6 @@
-from io import BytesIO
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -58,7 +58,8 @@ class AttachmentValidationTests(unittest.TestCase):
             result[:2],
             (
                 "document.docx",
-                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "application/vnd.openxmlformats-officedocument."
+                "wordprocessingml.document",
             ),
         )
 

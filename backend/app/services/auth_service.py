@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from hashlib import sha256
 import logging
 import os
 import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from threading import Lock
+from typing import Any, cast
 from uuid import uuid4
 
 import bcrypt
@@ -17,6 +18,7 @@ from email_validator import validate_email
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import func, or_, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -124,7 +126,7 @@ def verify_password(password: str, hashed_password: str) -> bool:
     if hashed_password.startswith("$argon2"):
         try:
             return password_hasher.verify(hashed_password, password)
-        except (VerifyMismatchError, InvalidHashError):
+        except VerifyMismatchError, InvalidHashError:
             return False
     try:
         return bcrypt.checkpw(password.encode("utf-8"), hashed_password.encode("utf-8"))
@@ -137,7 +139,7 @@ def password_needs_rehash(hashed_password: str) -> bool:
         return True
     try:
         return password_hasher.check_needs_rehash(hashed_password)
-    except (InvalidHashError, ValueError):
+    except InvalidHashError, ValueError:
         return True
 
 
@@ -149,9 +151,7 @@ def register_user(db: Session, data: UserRegistration) -> User:
     )
     if existing_username is not None:
         raise DuplicateUsernameError
-    existing_email = db.scalar(
-        select(User.id).where(func.lower(User.email) == email)
-    )
+    existing_email = db.scalar(select(User.id).where(func.lower(User.email) == email))
     if existing_email is not None:
         raise DuplicateEmailError
 
@@ -179,9 +179,10 @@ def username_available(db: Session, username: str) -> bool:
             "Username must be 3-20 characters and contain only letters, "
             "numbers, and underscores"
         )
-    return db.scalar(
-        select(User.id).where(func.lower(User.username) == username.lower())
-    ) is None
+    return (
+        db.scalar(select(User.id).where(func.lower(User.username) == username.lower()))
+        is None
+    )
 
 
 def email_available(db: Session, email: str) -> bool:
@@ -190,9 +191,9 @@ def email_available(db: Session, email: str) -> bool:
         validate_email(normalized)
     except ValueError as exc:
         raise ValueError("Enter a valid email address") from exc
-    return db.scalar(
-        select(User.id).where(func.lower(User.email) == normalized)
-    ) is None
+    return (
+        db.scalar(select(User.id).where(func.lower(User.email) == normalized)) is None
+    )
 
 
 def authenticate_user(db: Session, data: LoginRequest) -> User:
@@ -284,7 +285,9 @@ def create_login_session(
         session_id=session_id,
     )
 
-    clean_device = device_info.strip()[:255] if device_info and device_info.strip() else None
+    clean_device = (
+        device_info.strip()[:255] if device_info and device_info.strip() else None
+    )
     clean_ip = ip_address.strip()[:64] if ip_address and ip_address.strip() else None
 
     session = UserSession(
@@ -394,9 +397,7 @@ def _rotate_refresh_token_tx(
         raise InvalidRefreshTokenError
 
     session = db.scalar(
-        select(UserSession)
-        .where(UserSession.id == session_id)
-        .with_for_update()
+        select(UserSession).where(UserSession.id == session_id).with_for_update()
     )
     user = db.get(User, user_id)
     if (
@@ -423,15 +424,18 @@ def _rotate_refresh_token_tx(
     if _as_utc(token_row.expires_at) <= now or _as_utc(session.expires_at) <= now:
         raise InvalidRefreshTokenError
 
-    # Atomic compare-and-set prevents concurrent requests from rotating the same token twice.
-    consumed = db.execute(
-        update(RefreshToken)
-        .where(
-            RefreshToken.id == token_row.id,
-            RefreshToken.used_at.is_(None),
-            RefreshToken.revoked_at.is_(None),
-        )
-        .values(used_at=now, revoked_at=now)
+    # Atomic compare-and-set prevents concurrent requests from rotating twice.
+    consumed = cast(
+        CursorResult[Any],
+        db.execute(
+            update(RefreshToken)
+            .where(
+                RefreshToken.id == token_row.id,
+                RefreshToken.used_at.is_(None),
+                RefreshToken.revoked_at.is_(None),
+            )
+            .values(used_at=now, revoked_at=now)
+        ),
     )
     if consumed.rowcount != 1:
         db.rollback()
@@ -636,11 +640,7 @@ def authenticate_access_token(
         raise unauthorized
 
     user = db.get(User, int(subject))
-    if (
-        user is None
-        or not user.is_active
-        or token_version != user.token_version
-    ):
+    if user is None or not user.is_active or token_version != user.token_version:
         raise unauthorized
 
     if session_id is not None:

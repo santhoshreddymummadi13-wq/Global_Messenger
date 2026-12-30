@@ -1,28 +1,27 @@
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-import logging
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import models as _models
-from .database import APP_ENV, Base, DATABASE_NAME, engine
+from . import models as _models  # noqa: F401  # pylint: disable=unused-import
+from .database import APP_ENV, DATABASE_NAME, Base, engine
 from .routes.auth import router as auth_router
 from .routes.conversations import router as conversations_router
 from .routes.internal_delivery import router as internal_delivery_router
 from .routes.users import (
     availability_router,
-    router as users_router,
 )
+from .routes.users import router as users_router
 from .services.pubsub_service import pubsub_manager
 from .services.rate_limit_service import (
     check_redis_health,
     close_redis_client,
 )
 from .settings import get_frontend_origins, read_boolean_setting
-
 
 DATABASE_AUTO_CREATE = read_boolean_setting(
     "DATABASE_AUTO_CREATE",

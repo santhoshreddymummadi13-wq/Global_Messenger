@@ -1,6 +1,6 @@
+import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
-import unittest
 from unittest.mock import Mock
 
 from backend.app.services.message_service import (

@@ -3,13 +3,13 @@ from __future__ import annotations
 from datetime import datetime
 
 from sqlalchemy import (
+    JSON,
     BigInteger,
     Boolean,
     DateTime,
     ForeignKey,
     Index,
     Integer,
-    JSON,
     String,
     Text,
     UniqueConstraint,
@@ -166,7 +166,9 @@ class UserSession(Base):
 class RefreshToken(Base):
     __tablename__ = "refresh_tokens"
     __table_args__ = (
-        Index("ix_refresh_tokens_session_active", "session_id", "revoked_at", "used_at"),
+        Index(
+            "ix_refresh_tokens_session_active", "session_id", "revoked_at", "used_at"
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -379,9 +381,7 @@ class ConversationGroup(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
-    conversation: Mapped[Conversation] = relationship(
-        back_populates="group_details"
-    )
+    conversation: Mapped[Conversation] = relationship(back_populates="group_details")
     creator: Mapped[User] = relationship(back_populates="created_groups")
 
 
@@ -397,9 +397,7 @@ class Attachment(Base):
     file_name: Mapped[str] = mapped_column(String(255), nullable=False)
     file_type: Mapped[str] = mapped_column(String(100), nullable=False)
     file_size: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    storage_key: Mapped[str] = mapped_column(
-        String(80), nullable=False, unique=True
-    )
+    storage_key: Mapped[str] = mapped_column(String(80), nullable=False, unique=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

@@ -69,9 +69,7 @@ def _load_group(
     return db.scalar(
         select(Conversation)
         .options(
-            selectinload(Conversation.members).selectinload(
-                ConversationMember.user
-            ),
+            selectinload(Conversation.members).selectinload(ConversationMember.user),
             joinedload(Conversation.group_details),
         )
         .where(Conversation.id == conversation_id)
@@ -165,14 +163,10 @@ def list_user_conversations(
     conversations = db.scalars(
         select(Conversation)
         .options(
-            selectinload(Conversation.members).selectinload(
-                ConversationMember.user
-            ),
+            selectinload(Conversation.members).selectinload(ConversationMember.user),
             joinedload(Conversation.group_details),
         )
-        .where(
-            Conversation.members.any(ConversationMember.user_id == user_id)
-        )
+        .where(Conversation.members.any(ConversationMember.user_id == user_id))
         .order_by(Conversation.created_at.desc(), Conversation.id.desc())
     ).all()
 
@@ -268,11 +262,7 @@ def remove_group_member(
             raise CannotRemoveGroupOwnerError
 
         member = next(
-            (
-                item
-                for item in conversation.members
-                if item.user_id == user_id
-            ),
+            (item for item in conversation.members if item.user_id == user_id),
             None,
         )
         if member is None:
@@ -319,20 +309,12 @@ def create_or_get_direct_conversation(
             select(Conversation)
             .where(
                 Conversation.conversation_type == "direct",
-                Conversation.members.any(
-                    ConversationMember.user_id == current_user.id
-                ),
-                Conversation.members.any(
-                    ConversationMember.user_id == other_user.id
-                ),
-                ~Conversation.members.any(
-                    ConversationMember.user_id.notin_(pair_ids)
-                ),
+                Conversation.members.any(ConversationMember.user_id == current_user.id),
+                Conversation.members.any(ConversationMember.user_id == other_user.id),
+                ~Conversation.members.any(ConversationMember.user_id.notin_(pair_ids)),
             )
             .options(
-                selectinload(Conversation.members).selectinload(
-                    ConversationMember.user
-                )
+                selectinload(Conversation.members).selectinload(ConversationMember.user)
             )
         )
         if existing is not None:

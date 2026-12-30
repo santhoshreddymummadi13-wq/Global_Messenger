@@ -1,9 +1,9 @@
-from datetime import datetime, timezone
 import os
-from pathlib import Path
 import tempfile
-from types import SimpleNamespace
 import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from backend.app import celery_app as celery_app_module
@@ -54,7 +54,9 @@ class MessageOutboxPersistenceTests(unittest.TestCase):
             hashed_password="unused",
         )
 
-        with patch.object(message_service, "is_message_delivery_enabled", return_value=True):
+        with patch.object(
+            message_service, "is_message_delivery_enabled", return_value=True
+        ):
             result = message_service.send_message(
                 db,
                 17,
@@ -147,7 +149,9 @@ class MessageOutboxPersistenceTests(unittest.TestCase):
             attachments=[],
         )
 
-        with patch.object(message_service, "is_message_delivery_enabled", return_value=False):
+        with patch.object(
+            message_service, "is_message_delivery_enabled", return_value=False
+        ):
             message_service.create_message_outbox_event(db, message, result, [2])
 
         db.add.assert_not_called()
@@ -241,7 +245,9 @@ class DeliveryTaskTests(unittest.TestCase):
         factory = Mock(return_value=context)
         return factory
 
-    def test_online_delivery_marks_event_processed_but_not_delivered_receipts(self) -> None:
+    def test_online_delivery_marks_event_processed_but_not_delivered_receipts(
+        self,
+    ) -> None:
         event = SimpleNamespace(
             id=11,
             processed_at=None,
@@ -266,7 +272,9 @@ class DeliveryTaskTests(unittest.TestCase):
         deliver.assert_called_once_with(event)
         db.commit.assert_called_once()
 
-    def test_offline_recipient_keeps_message_in_history_without_delivery_status(self) -> None:
+    def test_offline_recipient_keeps_message_in_history_without_delivery_status(
+        self,
+    ) -> None:
         event = SimpleNamespace(
             id=12,
             processed_at=None,
@@ -355,9 +363,7 @@ class DeliveryTaskTests(unittest.TestCase):
     def test_worker_ack_and_dead_letter_configuration_is_reliable(self) -> None:
         app = celery_app_module.celery_app
         queue = next(
-            item
-            for item in app.conf.task_queues
-            if item.name == "message_delivery"
+            item for item in app.conf.task_queues if item.name == "message_delivery"
         )
         dead_letter_queue = next(
             item

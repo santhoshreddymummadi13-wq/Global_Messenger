@@ -175,11 +175,23 @@ These migrations are additive and do not drop or overwrite existing tables or da
 ## Tests & Verification
 
 ```powershell
-.\.venv\Scripts\python.exe -m compileall backend
-.\.venv\Scripts\python.exe -m unittest discover -s backend/tests -p "test_*.py" -v
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
+.\.venv\Scripts\python.exe -m compileall -q backend
+.\.venv\Scripts\python.exe -m black --check backend
+.\.venv\Scripts\python.exe -m isort --check-only backend
+.\.venv\Scripts\python.exe -m flake8 backend
+.\.venv\Scripts\python.exe -m pylint backend/app --reports=n
+.\.venv\Scripts\python.exe -m mypy backend/app
+.\.venv\Scripts\python.exe -m bandit -r backend/app -c pyproject.toml
+.\.venv\Scripts\python.exe -m pip_audit -r backend/requirements.txt
+.\.venv\Scripts\python.exe -m pytest backend/tests -v --tb=short
 Set-Location frontend
 npm test
 ```
+
+## CI/CD Pipeline
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on every push to `main` and every pull request targeting `main` across five jobs: `code-quality` (Black, isort, Flake8, Pylint, Mypy), `security` (Bandit, pip-audit), `backend-tests` (Python syntax + pytest with JUnit summary), `frontend-tests` (Node syntax check + `npm test`), and `docker-validation` (`docker compose config --quiet`). Render (`render.yaml`) and Cloudflare Pages auto-deploy from `main` directly without duplicating deploy steps in CI.
 
 ## Troubleshooting
 

@@ -1,24 +1,16 @@
 from __future__ import annotations
 
+import secrets
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
-import secrets
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from ..models import (
-    Attachment,
-    Conversation,
-    ConversationGroup,
-    ConversationMember,
-    Message,
-    MessageReaction,
-    MessageReceipt,
     PasswordResetToken,
     User,
 )
-from .attachment_service import AttachmentCleanupError
 from .auth_service import (
     hash_password,
     revoke_all_user_sessions,
@@ -42,9 +34,7 @@ def _token_digest(token: str) -> str:
 
 def request_password_reset(db: Session, email: str) -> tuple[str, str] | None:
     normalized_email = email.strip().lower()
-    user = db.scalar(
-        select(User).where(func.lower(User.email) == normalized_email)
-    )
+    user = db.scalar(select(User).where(func.lower(User.email) == normalized_email))
     if user is None or not user.is_active:
         return None
 
@@ -53,9 +43,7 @@ def request_password_reset(db: Session, email: str) -> tuple[str, str] | None:
     committed = False
     try:
         db.execute(
-            delete(PasswordResetToken).where(
-                PasswordResetToken.user_id == user.id
-            )
+            delete(PasswordResetToken).where(PasswordResetToken.user_id == user.id)
         )
         db.add(
             PasswordResetToken(
@@ -132,11 +120,7 @@ def change_password(
     user.hashed_password = hash_password(new_password)
     user.token_version += 1
     revoke_all_user_sessions(db, user.id, reason="password_changed")
-    db.execute(
-        delete(PasswordResetToken).where(
-            PasswordResetToken.user_id == user.id
-        )
-    )
+    db.execute(delete(PasswordResetToken).where(PasswordResetToken.user_id == user.id))
     db.commit()
 
 
@@ -148,11 +132,7 @@ def invalidate_user_sessions(
 ) -> None:
     user.token_version += 1
     revoke_all_user_sessions(db, user.id, reason=reason)
-    db.execute(
-        delete(PasswordResetToken).where(
-            PasswordResetToken.user_id == user.id
-        )
-    )
+    db.execute(delete(PasswordResetToken).where(PasswordResetToken.user_id == user.id))
     db.commit()
 
 
@@ -173,11 +153,7 @@ def deactivate_user_account(
         reason="account_deactivated",
         now=now,
     )
-    db.execute(
-        delete(PasswordResetToken).where(
-            PasswordResetToken.user_id == user.id
-        )
-    )
+    db.execute(delete(PasswordResetToken).where(PasswordResetToken.user_id == user.id))
     db.commit()
 
 

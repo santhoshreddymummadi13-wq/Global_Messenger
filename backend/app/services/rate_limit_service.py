@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 import logging
+from dataclasses import dataclass
 from threading import Lock
 from typing import Any
 
@@ -86,8 +86,10 @@ def _get_redis_client_and_script() -> tuple[Redis, Any] | tuple[None, None]:
     if previous_client is not None:
         try:
             previous_client.close()
-        except Exception:
-            pass
+        except (RedisError, OSError) as exc:
+            logger.debug(
+                "Ignoring previous Redis client close error (%s)", type(exc).__name__
+            )
     return client, script
 
 
@@ -101,8 +103,8 @@ def close_redis_client() -> None:
     if client is not None:
         try:
             client.close()
-        except Exception:
-            pass
+        except (RedisError, OSError) as exc:
+            logger.debug("Ignoring Redis client close error (%s)", type(exc).__name__)
 
 
 def check_redis_health() -> bool:
@@ -110,7 +112,9 @@ def check_redis_health() -> bool:
     try:
         client, _ = _get_redis_client_and_script()
     except (RedisError, OSError, ValueError) as exc:
-        logger.warning("Redis configuration or connection error (%s)", type(exc).__name__)
+        logger.warning(
+            "Redis configuration or connection error (%s)", type(exc).__name__
+        )
         return False
     if client is None:
         return False
@@ -135,11 +139,12 @@ def evaluate_rate_limit(
 ) -> RateLimitDecision | None:
     """Evaluate and atomically increment a fixed-window rate-limit counter.
 
-    Returns None when rate limiting is disabled or Redis is unavailable in fail-open mode.
+    Returns None if disabled or Redis is unavailable in fail-open mode.
     """
     if not is_rate_limit_enabled():
         return None
 
+    script: Any
     try:
         if redis_client is not None:
             script = redis_client.register_script(_FIXED_WINDOW_LUA)

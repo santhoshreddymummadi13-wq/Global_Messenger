@@ -1,9 +1,9 @@
-from datetime import datetime, timezone
+import http.client
 import json
 import os
+from datetime import datetime, timezone
 from typing import Callable
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
 
 from sqlalchemy import select
 
@@ -26,11 +26,19 @@ class PermanentDeliveryError(DeliveryError):
     pass
 
 
-def _delivery_url() -> str:
-    return (
-        os.getenv("DELIVERY_API_URL", "http://backend:8000").strip().rstrip("/")
-        + "/internal/message-delivery"
-    )
+def _delivery_endpoint() -> tuple[str, str, int | None, str]:
+    base_url = os.getenv("DELIVERY_API_URL", "http://backend:8000").strip().rstrip("/")
+    parsed = urlsplit(base_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise PermanentDeliveryError(
+            "DELIVERY_API_URL must use http or https with a valid host"
+        )
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise PermanentDeliveryError("DELIVERY_API_URL has an invalid port") from exc
+    path = f"{parsed.path.rstrip('/')}/internal/message-delivery"
+    return parsed.scheme, parsed.hostname, port, path
 
 
 def deliver_to_api(event: MessageOutboxEvent) -> int:
@@ -38,36 +46,45 @@ def deliver_to_api(event: MessageOutboxEvent) -> int:
     if not token:
         raise PermanentDeliveryError("INTERNAL_DELIVERY_TOKEN is not configured")
 
+    scheme, host, port, path = _delivery_endpoint()
     payload = {
         "conversation_id": event.conversation_id,
         "message_id": event.message_id,
         "recipient_user_ids": event.recipient_user_ids,
         "event": event.payload,
     }
-    request = Request(
-        _delivery_url(),
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "X-Internal-Token": token,
-        },
-        method="POST",
+    body = json.dumps(payload).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "X-Internal-Token": token,
+    }
+    connection_cls = (
+        http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
     )
+    connection = connection_cls(host, port=port, timeout=DELIVERY_TIMEOUT_SECONDS)
     try:
-        with urlopen(request, timeout=DELIVERY_TIMEOUT_SECONDS) as response:
-            result = json.loads(response.read().decode("utf-8"))
-    except HTTPError as exc:
-        if exc.code in {408, 425, 429} or exc.code >= 500:
-            raise TemporaryDeliveryError(
-                f"Internal delivery endpoint returned HTTP {exc.code}"
-            ) from exc
-        raise PermanentDeliveryError(
-            f"Internal delivery endpoint returned HTTP {exc.code}"
-        ) from exc
-    except (TimeoutError, URLError, OSError) as exc:
+        connection.request("POST", path, body=body, headers=headers)
+        response = connection.getresponse()
+        status_code = response.status
+        raw_body = response.read()
+    except (TimeoutError, http.client.HTTPException, OSError) as exc:
         raise TemporaryDeliveryError(
             "Could not reach the internal delivery endpoint"
         ) from exc
+    finally:
+        connection.close()
+
+    if status_code >= 400:
+        if status_code in {408, 425, 429} or status_code >= 500:
+            raise TemporaryDeliveryError(
+                f"Internal delivery endpoint returned HTTP {status_code}"
+            )
+        raise PermanentDeliveryError(
+            f"Internal delivery endpoint returned HTTP {status_code}"
+        )
+
+    try:
+        result = json.loads(raw_body.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise PermanentDeliveryError(
             "Internal delivery endpoint returned invalid JSON"

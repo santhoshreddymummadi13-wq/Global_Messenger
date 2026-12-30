@@ -1,12 +1,12 @@
-from datetime import datetime, timedelta, timezone
 import logging
 import signal
 import threading
+from datetime import datetime, timedelta, timezone
 
+from kombu.exceptions import OperationalError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
-from kombu.exceptions import OperationalError
 
 from ..celery_app import celery_app, declare_delivery_queues
 from ..database import SessionLocal

@@ -1,26 +1,27 @@
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
-from http.cookies import SimpleCookie
 import json
 import os
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from http.cookies import SimpleCookie
 from unittest.mock import patch
 
+import jwt
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
-import jwt
 from sqlalchemy import create_engine, event, select
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend.app.database import Base, get_db
 from backend.app.main import app
 from backend.app.models import RefreshToken, User, UserSession
-from backend.app.routes.auth import refresh_rate_limit, router as auth_router
+from backend.app.routes.auth import refresh_rate_limit
+from backend.app.routes.auth import router as auth_router
 from backend.app.services.auth_service import (
-    InvalidRefreshTokenError,
     JWT_ALGORITHM,
+    InvalidRefreshTokenError,
     authenticate_access_token,
     create_access_token,
     create_login_session,
@@ -300,7 +301,9 @@ class RefreshTokenRotationTests(unittest.TestCase):
         self.assertEqual(after_replay_refresh, 401)
 
         after_replay_me, *_ = asyncio.run(
-            asgi_request("GET", "/auth/me", headers={"Authorization": f"Bearer {access2}"})
+            asgi_request(
+                "GET", "/auth/me", headers={"Authorization": f"Bearer {access2}"}
+            )
         )
         self.assertEqual(after_replay_me, 401)
 
@@ -342,7 +345,11 @@ class RefreshTokenRotationTests(unittest.TestCase):
 
         # Device 1 access and refresh tokens are invalidated
         dev1_me, *_ = asyncio.run(
-            asgi_request("GET", "/auth/me", headers={"Authorization": f"Bearer {dev1['access_token']}"})
+            asgi_request(
+                "GET",
+                "/auth/me",
+                headers={"Authorization": f"Bearer {dev1['access_token']}"},
+            )
         )
         dev1_refresh, *_ = asyncio.run(
             asgi_request("POST", "/auth/refresh", cookies={"gm_refresh_token": cookie1})
@@ -352,7 +359,11 @@ class RefreshTokenRotationTests(unittest.TestCase):
 
         # Device 2 remains logged in and can still refresh
         dev2_me, *_ = asyncio.run(
-            asgi_request("GET", "/auth/me", headers={"Authorization": f"Bearer {dev2['access_token']}"})
+            asgi_request(
+                "GET",
+                "/auth/me",
+                headers={"Authorization": f"Bearer {dev2['access_token']}"},
+            )
         )
         dev2_refresh, *_ = asyncio.run(
             asgi_request("POST", "/auth/refresh", cookies={"gm_refresh_token": cookie2})
@@ -378,17 +389,23 @@ class RefreshTokenRotationTests(unittest.TestCase):
 
         for token in (dev1["access_token"], dev2["access_token"], legacy_access):
             me_status, *_ = asyncio.run(
-                asgi_request("GET", "/auth/me", headers={"Authorization": f"Bearer {token}"})
+                asgi_request(
+                    "GET", "/auth/me", headers={"Authorization": f"Bearer {token}"}
+                )
             )
             self.assertEqual(me_status, 401)
 
         for cookie in (cookie1, cookie2):
             ref_status, *_ = asyncio.run(
-                asgi_request("POST", "/auth/refresh", cookies={"gm_refresh_token": cookie})
+                asgi_request(
+                    "POST", "/auth/refresh", cookies={"gm_refresh_token": cookie}
+                )
             )
             self.assertEqual(ref_status, 401)
 
-    def test_session_listing_and_individual_revocation_without_exposing_hashes(self) -> None:
+    def test_session_listing_and_individual_revocation_without_exposing_hashes(
+        self,
+    ) -> None:
         dev1, _cookie1 = self._login(user_agent="Firefox Linux")
         dev2, cookie2 = self._login(user_agent="Chrome Windows")
 
@@ -419,7 +436,11 @@ class RefreshTokenRotationTests(unittest.TestCase):
 
         # Revoked session's access & refresh tokens are immediately invalid
         dev2_me, *_ = asyncio.run(
-            asgi_request("GET", "/auth/me", headers={"Authorization": f"Bearer {dev2['access_token']}"})
+            asgi_request(
+                "GET",
+                "/auth/me",
+                headers={"Authorization": f"Bearer {dev2['access_token']}"},
+            )
         )
         dev2_refresh, *_ = asyncio.run(
             asgi_request("POST", "/auth/refresh", cookies={"gm_refresh_token": cookie2})
@@ -429,7 +450,11 @@ class RefreshTokenRotationTests(unittest.TestCase):
 
         # Current session stays active
         dev1_me, *_ = asyncio.run(
-            asgi_request("GET", "/auth/me", headers={"Authorization": f"Bearer {dev1['access_token']}"})
+            asgi_request(
+                "GET",
+                "/auth/me",
+                headers={"Authorization": f"Bearer {dev1['access_token']}"},
+            )
         )
         self.assertEqual(dev1_me, 200)
 
@@ -459,10 +484,16 @@ class RefreshTokenRotationTests(unittest.TestCase):
 
         # Bob's session remains completely unaffected
         bob_me, *_ = asyncio.run(
-            asgi_request("GET", "/auth/me", headers={"Authorization": f"Bearer {bob_login['access_token']}"})
+            asgi_request(
+                "GET",
+                "/auth/me",
+                headers={"Authorization": f"Bearer {bob_login['access_token']}"},
+            )
         )
         bob_ref, *_ = asyncio.run(
-            asgi_request("POST", "/auth/refresh", cookies={"gm_refresh_token": bob_cookie})
+            asgi_request(
+                "POST", "/auth/refresh", cookies={"gm_refresh_token": bob_cookie}
+            )
         )
         self.assertEqual(bob_me, 200)
         self.assertEqual(bob_ref, 200)

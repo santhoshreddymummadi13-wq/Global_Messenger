@@ -13,7 +13,7 @@ from ..services.message_delivery_service import (
 logger = logging.getLogger(__name__)
 
 
-class MessageDeliveryTask(Task):
+class MessageDeliveryTask(Task):  # pylint: disable=abstract-method
     abstract = True
 
     def on_failure(self, exc, task_id, args, kwargs, einfo):
@@ -45,6 +45,7 @@ class MessageDeliveryTask(Task):
     max_retries=8,
 )
 def deliver_message_event(self, event_id: int) -> int:
+    _ = self
     result = process_delivery_event(event_id)
     logger.info("Handled delivery event %s", event_id)
     return result

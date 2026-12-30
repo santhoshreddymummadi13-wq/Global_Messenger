@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
-from datetime import datetime, timezone
 import json
 import logging
+from collections.abc import Callable
+from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
-from fastapi.concurrency import run_in_threadpool
 import redis.asyncio as aioredis
+from fastapi.concurrency import run_in_threadpool
 from redis.exceptions import RedisError
 from sqlalchemy import select
 
@@ -274,8 +274,10 @@ class RedisPubSubManager:
         if self._client is not None:
             try:
                 await self._client.aclose()
-            except Exception:
-                pass
+            except (RedisError, OSError, RuntimeError) as exc:
+                logger.debug(
+                    "Ignoring Redis Pub/Sub client close error (%s)", type(exc).__name__
+                )
             self._client = None
 
     async def _cleanup_local_presence(self) -> None:
@@ -288,12 +290,17 @@ class RedisPubSubManager:
                 continue
             try:
                 await self._client.srem(self.presence_key(user_id), *members)
-            except (RedisError, OSError, TimeoutError):
-                pass
+            except (RedisError, OSError, TimeoutError) as exc:
+                logger.warning(
+                    "Redis presence cleanup failed for user %s (%s)",
+                    user_id,
+                    type(exc).__name__,
+                )
         self._local_presence.clear()
 
     async def _listen_loop(self, ready_event: asyncio.Event | None = None) -> None:
-        assert self._stop_event is not None
+        if self._stop_event is None:
+            return
         backoff_seconds = 1.0
         max_backoff = get_redis_pubsub_reconnect_max_seconds()
 
@@ -320,8 +327,6 @@ class RedisPubSubManager:
                     )
                     if message is not None:
                         await self._dispatch_raw_pubsub_message(message)
-            except asyncio.CancelledError:
-                raise
             except (RedisError, OSError, TimeoutError, RuntimeError) as exc:
                 self._subscribed = False
                 if ready_event is not None:
@@ -335,8 +340,11 @@ class RedisPubSubManager:
                 if pubsub is not None:
                     try:
                         await pubsub.aclose()
-                    except Exception:
-                        pass
+                    except (RedisError, OSError, RuntimeError) as exc:
+                        logger.debug(
+                            "Ignoring Redis Pub/Sub close error (%s)",
+                            type(exc).__name__,
+                        )
 
             if self._stop_event.is_set():
                 break
@@ -395,7 +403,11 @@ class RedisPubSubManager:
     async def _handle_conversation_envelope(self, envelope: dict[str, Any]) -> int:
         conversation_id = envelope.get("conversation_id")
         event = envelope.get("event")
-        if type(conversation_id) is not int or conversation_id <= 0 or not isinstance(event, dict):
+        if (
+            type(conversation_id) is not int
+            or conversation_id <= 0
+            or not isinstance(event, dict)
+        ):
             return 0
 
         if not self._manager.has_conversation_connections(conversation_id):
@@ -516,7 +528,7 @@ class RedisPubSubManager:
         exclude_connection_id: str | None = None,
         target_user_ids: list[int] | None = None,
     ) -> int:
-        """Publish an event to Redis Pub/Sub, falling back to local delivery if unavailable."""
+        """Publish to Redis Pub/Sub, falling back locally if unavailable."""
         published = await self.publish_conversation_event(
             conversation_id,
             event,

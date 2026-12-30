@@ -3,10 +3,21 @@ import json
 import logging
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
-from fastapi import WebSocket, WebSocketDisconnect
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Path,
+    Query,
+    Response,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+    status,
+)
 from fastapi.concurrency import run_in_threadpool
-from fastapi import File, Form, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import ValidationError
@@ -26,14 +37,13 @@ from ..schemas import (
     GroupConversationResponse,
     MessageDeliveredResponse,
     MessageReactionRequest,
+    MessageReactionsResponse,
     MessageReadResponse,
     MessageReceiptActionRequest,
     MessageReceiptResponse,
-    MessageReactionsResponse,
     MessageResponse,
     SendMessageRequest,
 )
-from ..services.auth_service import get_current_user
 from ..services.attachment_service import (
     MAX_FILE_SIZE_BYTES,
     FileTooLargeError,
@@ -42,6 +52,7 @@ from ..services.attachment_service import (
     create_attachment_message,
     get_attachment_for_member,
 )
+from ..services.auth_service import get_current_user
 from ..services.conversation_service import (
     CannotRemoveGroupOwnerError,
     ConversationUserNotFoundError,
@@ -51,8 +62,8 @@ from ..services.conversation_service import (
     NotGroupConversationError,
     SelfConversationError,
     add_group_member,
-    create_or_get_direct_conversation,
     create_group_conversation,
+    create_or_get_direct_conversation,
     get_group_conversation,
     list_user_conversations,
     remove_group_member,
@@ -62,17 +73,17 @@ from ..services.message_service import (
     ConversationNotFoundError,
     MessageNotFoundError,
     MessageNotOwnedByUserError,
-    mark_message_delivered,
-    mark_message_read,
-    get_message_receipts,
-    UserReactionNotFoundError,
     ReplyMessageNotFoundError,
+    UserReactionNotFoundError,
     delete_message,
     edit_message,
     get_message_history,
+    get_message_receipts,
+    mark_message_delivered,
+    mark_message_read,
     remove_message_reaction,
-    set_message_reaction,
     send_message,
+    set_message_reaction,
 )
 from ..services.pubsub_service import (
     build_message_created_event,
@@ -829,11 +840,7 @@ async def conversation_websocket(
 
     authorization = websocket.headers.get("authorization", "")
     scheme, separator, header_token = authorization.partition(" ")
-    token = (
-        header_token.strip()
-        if separator and scheme.lower() == "bearer"
-        else ""
-    )
+    token = header_token.strip() if separator and scheme.lower() == "bearer" else ""
 
     if not token:
         try:
@@ -842,7 +849,7 @@ async def conversation_websocket(
             )
         except WebSocketDisconnect:
             return
-        except (json.JSONDecodeError, TimeoutError):
+        except json.JSONDecodeError, TimeoutError:
             await websocket.close(code=1008, reason="Authentication required")
             return
 
@@ -930,7 +937,6 @@ async def conversation_websocket(
                             user_id,
                             username,
                         )
-                        event_name = "typing.started"
                     else:
                         changed = (
                             connection_manager.stop_typing(
@@ -939,7 +945,6 @@ async def conversation_websocket(
                             )
                             is not None
                         )
-                        event_name = "typing.stopped"
                     if changed:
                         await pubsub_manager.broadcast_conversation_event(
                             conversation_id,
@@ -953,10 +958,7 @@ async def conversation_websocket(
                         )
                     continue
 
-                if (
-                    event_type == "message.delivered"
-                    or event_type == "message.read"
-                ):
+                if event_type == "message.delivered" or event_type == "message.read":
                     try:
                         action = MessageReceiptActionRequest.model_validate(payload)
                     except ValidationError:
@@ -1059,7 +1061,10 @@ async def conversation_websocket(
                     websocket,
                     conversation_id,
                     "invalid_message",
-                    "Provide non-empty message content and an optional valid reply_to_message_id.",
+                    (
+                        "Provide non-empty message content and an optional valid "
+                        "reply_to_message_id."
+                    ),
                 )
                 continue
 
@@ -1073,9 +1078,11 @@ async def conversation_websocket(
                 await _send_websocket_error(
                     websocket,
                     conversation_id,
-                    "rate_limited"
-                    if exc.status_code == status.HTTP_429_TOO_MANY_REQUESTS
-                    else "rate_limit_unavailable",
+                    (
+                        "rate_limited"
+                        if exc.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+                        else "rate_limit_unavailable"
+                    ),
                     str(exc.detail),
                 )
                 continue

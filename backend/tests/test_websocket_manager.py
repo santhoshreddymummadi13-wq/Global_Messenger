@@ -137,7 +137,9 @@ class ConnectionManagerTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
-    async def test_disconnect_user_everywhere_closes_all_conversation_sockets(self) -> None:
+    async def test_disconnect_user_everywhere_closes_all_conversation_sockets(
+        self,
+    ) -> None:
         manager = ConversationConnectionManager()
         first_room = FakeWebSocket()
         second_room = FakeWebSocket()

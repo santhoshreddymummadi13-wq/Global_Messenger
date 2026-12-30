@@ -1,7 +1,6 @@
+import re
 from datetime import datetime
 from typing import Literal
-
-import re
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 

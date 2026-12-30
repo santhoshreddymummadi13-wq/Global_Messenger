@@ -1,7 +1,17 @@
 from logging import getLogger
+from typing import cast
 from urllib.parse import quote
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Path, Request, Response, status
+from fastapi import (
+    APIRouter,
+    Body,
+    Depends,
+    HTTPException,
+    Path,
+    Request,
+    Response,
+    status,
+)
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
@@ -36,8 +46,8 @@ from ..services.account_service import (
 from ..services.auth_service import (
     AuthenticatedContext,
     DuplicateEmailError,
-    DuplicateUsernameError,
     DuplicateUserError,
+    DuplicateUsernameError,
     InactiveUserError,
     InvalidCredentialsError,
     InvalidRefreshTokenError,
@@ -314,7 +324,7 @@ async def delete_current_account(
     data: DeleteAccountRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    response: Response = None,
+    response: Response = cast(Response, None),
 ) -> AccountDeletionResponse:
     try:
         await run_in_threadpool(
@@ -333,9 +343,7 @@ async def delete_current_account(
         _clear_refresh_cookie(response)
     await connection_manager.disconnect_user_everywhere(current_user.id)
     await pubsub_manager.publish_control_disconnect(user_id=current_user.id)
-    return AccountDeletionResponse(
-        cleanup_warning="Your account has been deactivated."
-    )
+    return AccountDeletionResponse(cleanup_warning="Your account has been deactivated.")
 
 
 @router.post("/change-password", response_model=MessageResponseModel)
@@ -343,7 +351,7 @@ def change_current_password(
     data: ChangePasswordRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    response: Response = None,
+    response: Response = cast(Response, None),
 ) -> MessageResponseModel:
     try:
         change_password(

@@ -1,7 +1,9 @@
 from datetime import datetime, timezone
+from typing import Any, cast
 
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session, joinedload
 
 from ..models import (
@@ -17,11 +19,11 @@ from ..models import (
 from ..schemas import (
     AttachmentResponse,
     EditMessageRequest,
+    MessageReactionsResponse,
+    MessageReactionSummary,
     MessageReceiptEntry,
     MessageReceiptResponse,
     MessageResponse,
-    MessageReactionSummary,
-    MessageReactionsResponse,
     ReplyMessageDetails,
     SendMessageRequest,
 )
@@ -65,7 +67,7 @@ def create_message_receipts(db: Session, message: Message) -> list[int]:
         MessageReceipt(message_id=message.id, user_id=user_id)
         for user_id in recipient_ids
     )
-    return recipient_ids
+    return list(recipient_ids)
 
 
 def create_message_outbox_event(
@@ -173,17 +175,22 @@ def _require_member_message(
     message_id: int,
     user_id: int | None = None,
 ) -> Message:
-    if db.scalar(
-        select(Conversation.id).where(Conversation.id == conversation_id)
-    ) is None:
+    if (
+        db.scalar(select(Conversation.id).where(Conversation.id == conversation_id))
+        is None
+    ):
         raise ConversationNotFoundError
 
-    if user_id is not None and db.scalar(
-        select(ConversationMember.id).where(
-            ConversationMember.conversation_id == conversation_id,
-            ConversationMember.user_id == user_id,
+    if (
+        user_id is not None
+        and db.scalar(
+            select(ConversationMember.id).where(
+                ConversationMember.conversation_id == conversation_id,
+                ConversationMember.user_id == user_id,
+            )
         )
-    ) is None:
+        is None
+    ):
         raise ConversationMembershipRequiredError
 
     message = db.scalar(
@@ -203,34 +210,37 @@ def _require_reaction_access(
     message_id: int,
     user_id: int,
 ) -> None:
-    if db.scalar(
-        select(Conversation.id).where(Conversation.id == conversation_id)
-    ) is None:
+    if (
+        db.scalar(select(Conversation.id).where(Conversation.id == conversation_id))
+        is None
+    ):
         raise ConversationNotFoundError
 
-    if db.scalar(
-        select(ConversationMember.id).where(
-            ConversationMember.conversation_id == conversation_id,
-            ConversationMember.user_id == user_id,
+    if (
+        db.scalar(
+            select(ConversationMember.id).where(
+                ConversationMember.conversation_id == conversation_id,
+                ConversationMember.user_id == user_id,
+            )
         )
-    ) is None:
+        is None
+    ):
         raise ConversationMembershipRequiredError
 
-    if db.scalar(
-        select(Message.id).where(
-            Message.id == message_id,
-            Message.conversation_id == conversation_id,
+    if (
+        db.scalar(
+            select(Message.id).where(
+                Message.id == message_id,
+                Message.conversation_id == conversation_id,
+            )
         )
-    ) is None:
+        is None
+    ):
         raise MessageNotFoundError
 
 
 def _message_content(message: Message) -> str:
-    return (
-        DELETED_MESSAGE_PLACEHOLDER
-        if message.is_deleted
-        else message.content
-    )
+    return DELETED_MESSAGE_PLACEHOLDER if message.is_deleted else message.content
 
 
 def _reply_details(message: Message | None) -> ReplyMessageDetails | None:
@@ -372,9 +382,7 @@ def edit_message(
             reactions=_reaction_summaries(db, [message.id], editor.id).get(
                 message.id, []
             ),
-            attachments=_attachment_summaries(db, [message.id]).get(
-                message.id, []
-            ),
+            attachments=_attachment_summaries(db, [message.id]).get(message.id, []),
         )
         db.commit()
         committed = True
@@ -438,9 +446,7 @@ def delete_message(
             reactions=_reaction_summaries(db, [message.id], deleter.id).get(
                 message.id, []
             ),
-            attachments=_attachment_summaries(db, [message.id]).get(
-                message.id, []
-            ),
+            attachments=_attachment_summaries(db, [message.id]).get(message.id, []),
         )
         db.commit()
         committed = True
@@ -559,11 +565,14 @@ def remove_message_reaction(
     committed = False
     try:
         _require_reaction_access(db, conversation_id, message_id, user.id)
-        result = db.execute(
-            delete(MessageReaction).where(
-                MessageReaction.message_id == message_id,
-                MessageReaction.user_id == user.id,
-            )
+        result = cast(
+            CursorResult[Any],
+            db.execute(
+                delete(MessageReaction).where(
+                    MessageReaction.message_id == message_id,
+                    MessageReaction.user_id == user.id,
+                )
+            ),
         )
         if result.rowcount == 0:
             raise UserReactionNotFoundError
@@ -588,7 +597,7 @@ def _receipt_upsert(
     *,
     mark_read: bool,
 ):
-    values = {"message_id": message_id, "user_id": user_id}
+    values: dict[str, Any] = {"message_id": message_id, "user_id": user_id}
     if mark_read:
         values["delivered_at"] = func.now()
         values["read_at"] = func.now()
@@ -648,9 +657,7 @@ def mark_messages_delivered(
         )
         delivered_at: dict[int, datetime] = {}
         for user_id in recipient_ids:
-            timestamp = db.scalar(
-                _receipt_upsert(message_id, user_id, mark_read=False)
-            )
+            timestamp = db.scalar(_receipt_upsert(message_id, user_id, mark_read=False))
             if timestamp is not None:
                 delivered_at[user_id] = timestamp
         db.commit()
@@ -678,9 +685,7 @@ def mark_message_delivered(
         if message.sender_id == user_id:
             return message.sender_id, None
 
-        timestamp = db.scalar(
-            _receipt_upsert(message_id, user_id, mark_read=False)
-        )
+        timestamp = db.scalar(_receipt_upsert(message_id, user_id, mark_read=False))
         db.commit()
         committed = True
         return message.sender_id, timestamp
@@ -706,9 +711,7 @@ def mark_message_read(
         if message.sender_id == user_id:
             return message.sender_id, None
 
-        timestamp = db.scalar(
-            _receipt_upsert(message_id, user_id, mark_read=True)
-        )
+        timestamp = db.scalar(_receipt_upsert(message_id, user_id, mark_read=True))
         db.commit()
         committed = True
         return message.sender_id, timestamp

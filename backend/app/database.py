@@ -25,7 +25,9 @@ if parsed_url.database != DATABASE_NAME:
     raise RuntimeError(f"DATABASE_URL must target the {DATABASE_NAME} database")
 if APP_ENV == "production":
     if parsed_url.host in {"localhost", "127.0.0.1", "::1"}:
-        raise RuntimeError("Production DATABASE_URL must use a hosted PostgreSQL server")
+        raise RuntimeError(
+            "Production DATABASE_URL must use a hosted PostgreSQL server"
+        )
     if "sslmode" not in parsed_url.query:
         parsed_url = parsed_url.update_query_dict({"sslmode": "require"})
 

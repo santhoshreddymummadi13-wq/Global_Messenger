@@ -1,6 +1,6 @@
 import asyncio
-from collections.abc import Awaitable, Callable
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from uuid import uuid4
 
@@ -33,9 +33,9 @@ class ConversationConnectionManager:
         self._user_connections: dict[int, set[WebSocket]] = {}
         self._typing: dict[tuple[int, int], str] = {}
         self._typing_tasks: dict[tuple[int, int], asyncio.Task[None]] = {}
-        self._on_typing_expired: (
-            Callable[[int, int, str], Awaitable[None]] | None
-        ) = None
+        self._on_typing_expired: Callable[[int, int, str], Awaitable[None]] | None = (
+            None
+        )
 
     def set_typing_expired_handler(
         self,
@@ -108,10 +108,13 @@ class ConversationConnectionManager:
         )
         typing_stopped = False
         if not still_in_conversation:
-            typing_stopped = self.stop_typing(
-                conversation_id,
-                connection.user_id,
-            ) is not None
+            typing_stopped = (
+                self.stop_typing(
+                    conversation_id,
+                    connection.user_id,
+                )
+                is not None
+            )
 
         return DisconnectInfo(
             user_id=connection.user_id,
@@ -169,8 +172,10 @@ class ConversationConnectionManager:
                 if notify_local:
                     await self._notify_disconnect(conversation_id, result)
             try:
-                await websocket.close(code=1008, reason="Conversation membership removed")
-            except (OSError, RuntimeError, WebSocketDisconnect):
+                await websocket.close(
+                    code=1008, reason="Conversation membership removed"
+                )
+            except OSError, RuntimeError, WebSocketDisconnect:
                 logger.debug("A removed conversation member was already disconnected")
         return results
 
@@ -205,7 +210,7 @@ class ConversationConnectionManager:
             try:
                 await websocket.send_json(event)
                 return True
-            except (OSError, RuntimeError, WebSocketDisconnect):
+            except OSError, RuntimeError, WebSocketDisconnect:
                 logger.debug("Removing a disconnected WebSocket client")
                 disconnected = self.disconnect(conversation_id, websocket)
                 if disconnected is not None:
@@ -233,7 +238,7 @@ class ConversationConnectionManager:
                 try:
                     await websocket.send_json(event)
                     sent_count += 1
-                except (OSError, RuntimeError, WebSocketDisconnect):
+                except OSError, RuntimeError, WebSocketDisconnect:
                     logger.debug("Removing a disconnected WebSocket client")
                     disconnected = self.disconnect(conversation_id, websocket)
                     if disconnected is not None:
@@ -264,7 +269,7 @@ class ConversationConnectionManager:
                 try:
                     await websocket.send_json(event)
                     delivered_user_ids.add(connection.user_id)
-                except (OSError, RuntimeError, WebSocketDisconnect):
+                except OSError, RuntimeError, WebSocketDisconnect:
                     logger.debug("Removing a disconnected WebSocket client")
                     disconnected = self.disconnect(conversation_id, websocket)
                     if disconnected is not None:

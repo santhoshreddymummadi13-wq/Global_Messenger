@@ -1,11 +1,12 @@
-from concurrent.futures import ThreadPoolExecutor
 import os
-from threading import Lock
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 from unittest.mock import Mock, patch
 
 from fastapi import HTTPException
-from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from starlette.requests import Request
 
 from backend.app.main import redis_health_check
@@ -15,22 +16,20 @@ from backend.app.routes.auth import (
     login_rate_limit,
     register_rate_limit,
     reset_password_rate_limit,
-    router as auth_router,
 )
+from backend.app.routes.auth import router as auth_router
 from backend.app.routes.conversations import (
     message_send_rate_limit,
-    router as conversations_router,
 )
-from backend.app.routes.users import (
-    router as users_router,
-    user_search_rate_limit,
-)
+from backend.app.routes.conversations import router as conversations_router
+from backend.app.routes.users import router as users_router
+from backend.app.routes.users import user_search_rate_limit
 from backend.app.services import rate_limit_service
 from backend.app.settings import get_rate_limit_rule
 
 
 class FakeAtomicRedis:
-    """Thread-safe fake Redis implementing register_script for the fixed-window Lua script."""
+    """Thread-safe fake Redis implementing register_script for Lua counters."""
 
     def __init__(self) -> None:
         self._lock = Lock()
@@ -164,7 +163,9 @@ class RedisRateLimiterBehaviorTests(unittest.TestCase):
                 return_value=(fake_redis, script),
             ),
         ):
-            user = User(id=42, username="alice", email="alice@example.test", hashed_password="x")
+            user = User(
+                id=42, username="alice", email="alice@example.test", hashed_password="x"
+            )
 
             def attempt(_index: int) -> int:
                 try:
@@ -245,7 +246,9 @@ class RedisRateLimiterBehaviorTests(unittest.TestCase):
                 "_get_redis_client_and_script",
                 return_value=(fake_client, failing_script),
             ),
-            self.assertLogs("backend.app.services.rate_limit_service", level="WARNING") as logs,
+            self.assertLogs(
+                "backend.app.services.rate_limit_service", level="WARNING"
+            ) as logs,
         ):
             decision = rate_limit_service.enforce_rate_limit(
                 scope="login",
@@ -287,18 +290,33 @@ class RedisRateLimiterBehaviorTests(unittest.TestCase):
             route = next(
                 item
                 for item in router.routes
-                if getattr(item, "path", None) == path and method in getattr(item, "methods", set())
+                if getattr(item, "path", None) == path
+                and method in getattr(item, "methods", set())
             )
             return [dep.call for dep in route.dependant.dependencies]
 
         self.assertIn(login_rate_limit, route_deps(auth_router, "/auth/login", "POST"))
-        self.assertIn(register_rate_limit, route_deps(auth_router, "/auth/register", "POST"))
-        self.assertIn(forgot_password_rate_limit, route_deps(auth_router, "/auth/forgot-password", "POST"))
-        self.assertIn(reset_password_rate_limit, route_deps(auth_router, "/auth/reset-password", "POST"))
-        self.assertIn(user_search_rate_limit, route_deps(users_router, "/users/search", "GET"))
+        self.assertIn(
+            register_rate_limit, route_deps(auth_router, "/auth/register", "POST")
+        )
+        self.assertIn(
+            forgot_password_rate_limit,
+            route_deps(auth_router, "/auth/forgot-password", "POST"),
+        )
+        self.assertIn(
+            reset_password_rate_limit,
+            route_deps(auth_router, "/auth/reset-password", "POST"),
+        )
+        self.assertIn(
+            user_search_rate_limit, route_deps(users_router, "/users/search", "GET")
+        )
         self.assertIn(
             message_send_rate_limit,
-            route_deps(conversations_router, "/conversations/{conversation_id}/messages", "POST"),
+            route_deps(
+                conversations_router,
+                "/conversations/{conversation_id}/messages",
+                "POST",
+            ),
         )
         self.assertIn(
             message_send_rate_limit,

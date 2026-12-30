@@ -12,9 +12,9 @@ from ..schemas import (
     UserSearchResponse,
 )
 from ..services.auth_service import (
+    email_available,
     get_admin_user,
     get_current_user,
-    email_available,
     username_available,
 )
 from ..services.pubsub_service import pubsub_manager
@@ -24,24 +24,24 @@ from ..services.user_service import (
     deactivate_user,
     get_user,
     list_users,
-    search_users as find_users,
-    update_user,
 )
+from ..services.user_service import search_users as find_users
+from ..services.user_service import update_user
 from ..websocket_manager import connection_manager
 
 router = APIRouter(prefix="/users", tags=["users"])
 availability_router = APIRouter(prefix="/api/v1", tags=["availability"])
 
 
-@availability_router.get("/check-username/{username}", response_model=AvailabilityResponse)
+@availability_router.get(
+    "/check-username/{username}", response_model=AvailabilityResponse
+)
 def check_username(
     username: str,
     db: Session = Depends(get_db),
 ) -> AvailabilityResponse:
     try:
-        return AvailabilityResponse(
-            available=username_available(db, username)
-        )
+        return AvailabilityResponse(available=username_available(db, username))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -52,9 +52,7 @@ def check_email(
     db: Session = Depends(get_db),
 ) -> AvailabilityResponse:
     try:
-        return AvailabilityResponse(
-            available=email_available(db, email)
-        )
+        return AvailabilityResponse(available=email_available(db, email))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -98,7 +96,7 @@ def get_registered_user(
 @router.get("", response_model=list[UserResponse])
 def get_users(
     db: Session = Depends(get_db),
-    admin: User = Depends(get_admin_user),
+    _admin: User = Depends(get_admin_user),
 ) -> list[User]:
     return list_users(db)
 
@@ -134,7 +132,9 @@ async def deactivate_registered_user(
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
     if user.id == admin.id:
-        raise HTTPException(status_code=400, detail="Use the account settings to deactivate yourself")
+        raise HTTPException(
+            status_code=400, detail="Use the account settings to deactivate yourself"
+        )
     result = deactivate_user(db, user)
     await connection_manager.disconnect_user_everywhere(result.id)
     await pubsub_manager.publish_control_disconnect(user_id=result.id)

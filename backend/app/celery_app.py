@@ -1,8 +1,8 @@
 import os
 
 from celery import Celery
-from celery.app.events import Events
 from celery.app.control import Control
+from celery.app.events import Events
 from celery.events.receiver import EventReceiver
 from celery.signals import worker_init
 from kombu import Exchange, Queue

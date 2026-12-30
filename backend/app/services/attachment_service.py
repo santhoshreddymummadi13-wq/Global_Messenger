@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from io import BytesIO
 import os
+from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile

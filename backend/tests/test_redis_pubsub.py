@@ -1,8 +1,8 @@
 import asyncio
-from datetime import datetime, timezone
 import fnmatch
 import os
 import unittest
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -195,7 +195,9 @@ class RedisPubSubMultiInstanceTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.01)
         self.fail("Timed out waiting for async Pub/Sub delivery")
 
-    async def test_cross_instance_new_message_avoids_duplicate_to_origin_client(self) -> None:
+    async def test_cross_instance_new_message_avoids_duplicate_to_origin_client(
+        self,
+    ) -> None:
         ws_alice_s1 = FakeWebSocket()
         ws_alice_s2 = FakeWebSocket()
         ws_bob_s2 = FakeWebSocket()
@@ -231,7 +233,9 @@ class RedisPubSubMultiInstanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ws_bob_s2.events[0]["type"], "message.created")
         self.assertEqual(ws_bob_s2.events[0]["message_id"], 91)
 
-    async def test_edit_delete_reaction_typing_and_receipt_events_cross_instances(self) -> None:
+    async def test_edit_delete_reaction_typing_and_receipt_events_cross_instances(
+        self,
+    ) -> None:
         ws_alice_s1 = FakeWebSocket()
         ws_bob_s2 = FakeWebSocket()
         self.manager1.connect(17, ws_alice_s1, 1, "Alice")
@@ -361,7 +365,9 @@ class RedisPubSubMultiInstanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(offline_after_s2)
         self.assertFalse(await self.server1.is_user_online(1))
 
-    async def test_authorization_check_blocks_and_disconnects_unauthorized_local_user(self) -> None:
+    async def test_authorization_check_blocks_and_disconnects_unauthorized_local_user(
+        self,
+    ) -> None:
         ws_bob_s2 = FakeWebSocket()
         ws_intruder_s2 = FakeWebSocket()
         self.manager2.connect(17, ws_bob_s2, 2, "Bob")
@@ -453,7 +459,9 @@ class RedisPubSubMultiInstanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(ws_bob_s2.events), 1)
         self.assertEqual(ws_bob_s2.events[0]["message_id"], 99)
 
-    async def test_internal_delivery_publishes_via_pubsub_across_instances(self) -> None:
+    async def test_internal_delivery_publishes_via_pubsub_across_instances(
+        self,
+    ) -> None:
         ws_bob_s2 = FakeWebSocket()
         self.manager2.connect(17, ws_bob_s2, 2, "Bob")
 
@@ -489,8 +497,12 @@ class RedisPubSubMultiInstanceTests(unittest.IsolatedAsyncioTestCase):
     async def test_lifespan_starts_and_stops_pubsub_manager(self) -> None:
         with (
             patch("backend.app.main.DATABASE_AUTO_CREATE", False),
-            patch("backend.app.main.pubsub_manager.start", new_callable=AsyncMock) as start_mock,
-            patch("backend.app.main.pubsub_manager.stop", new_callable=AsyncMock) as stop_mock,
+            patch(
+                "backend.app.main.pubsub_manager.start", new_callable=AsyncMock
+            ) as start_mock,
+            patch(
+                "backend.app.main.pubsub_manager.stop", new_callable=AsyncMock
+            ) as stop_mock,
         ):
             async with lifespan(app):
                 start_mock.assert_awaited_once()
